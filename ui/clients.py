@@ -1,5 +1,6 @@
 import json
 import math
+import plotly.graph_objects as go
 from http.client import HTTPException
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -10,6 +11,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from app.connectors.postgres import CatalogError
 from app.contracts.chat import ChatResponse, QueryResult, SourceInfo
+from app.contracts.analysis import AnalysisResult
 from app.contracts.schema import TableDoc
 from app.rag.retriever import get_catalog
 from ui.backend import BackendError
@@ -41,6 +43,27 @@ class TestBackend:
             raise BackendError("Неизвестный источник.")
         if self.scenario == "Ошибка":
             raise BackendError("Тестовая ошибка сервиса. Можно повторить отправку или выбрать другой сценарий.")
+        if self.scenario in {"Столбчатый график", "Линейный график", "Одно число"}:
+            if self.scenario == "Линейный график":
+                columns = ["flight_date", "flights_count"]
+                rows = [["2017-08-01", 100], ["2017-08-02", 120], ["2017-08-03", 110]]
+                sql = "SELECT flight_date, flights_count FROM example_daily_flights;"
+                figure = go.Figure(go.Scatter(x=[row[0] for row in rows], y=[row[1] for row in rows], mode="lines+markers"))
+                figure.update_layout(title="Пример числа рейсов по дням", xaxis_title="Дата", yaxis_title="Рейсы")
+                analysis = AnalysisResult(summary="Пример динамики числа рейсов.", insights=["Наибольшее значение в примере — 120 рейсов."], chart_type="line", plotly_json=figure.to_json())
+            elif self.scenario == "Столбчатый график":
+                columns = ["status", "flights_count"]
+                rows = [["Scheduled", 120], ["Cancelled", 4]]
+                sql = "SELECT status, count(*) AS flights_count FROM bookings.flights GROUP BY status;"
+                figure = go.Figure(go.Bar(x=[row[0] for row in rows], y=[row[1] for row in rows]))
+                figure.update_layout(title="Пример числа рейсов по статусам", xaxis_title="Статус", yaxis_title="Рейсы")
+                analysis = AnalysisResult(summary="Пример распределения рейсов по статусам.", insights=["В примере больше всего рейсов со статусом Scheduled."], chart_type="bar", plotly_json=figure.to_json(), warnings=["Числа в этом примере вымышлены."])
+            else:
+                columns = ["cancelled_count"]
+                rows = [[4]]
+                sql = "SELECT count(*) AS cancelled_count FROM bookings.flights WHERE status = 'Cancelled';"
+                analysis = AnalysisResult(summary="В примере показаны 4 отменённых рейса.", chart_type="none")
+            return ChatResponse(answer="Тестовый ответ: данные и SQL подготовлены заранее.", sql=sql, result=QueryResult(sql=sql, columns=columns, rows=rows, row_count=len(rows)), analysis=analysis)
         rows = [] if self.scenario == "Пустой результат" else [["Scheduled", 120], ["Cancelled", 4]]
         sql = "SELECT status, count(*) AS flights_count\nFROM bookings.flights\nGROUP BY status\nORDER BY flights_count DESC;"
         return ChatResponse(
