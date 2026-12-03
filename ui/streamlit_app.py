@@ -3,6 +3,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import streamlit as st
+import plotly.io as pio
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -13,8 +14,26 @@ from ui.backend import BackendClient, BackendError
 from ui.clients import HttpBackend, TestBackend
 
 
-def render_response(response: ChatResponse) -> None:
+def render_response(response: ChatResponse, chart_key: str) -> None:
     st.write(response.answer)
+    analysis = response.analysis
+    if analysis is not None:
+        if analysis.summary and analysis.summary != response.answer:
+            st.write(analysis.summary)
+        if analysis.insights:
+            st.subheader("Наблюдения")
+            for insight in analysis.insights:
+                st.markdown(f"- {insight}")
+        for warning in analysis.warnings:
+            st.warning(warning)
+        if analysis.chart_type in {"bar", "line"}:
+            try:
+                if not analysis.plotly_json:
+                    raise ValueError("Нет данных графика")
+                figure = pio.from_json(analysis.plotly_json)
+                st.plotly_chart(figure, width="stretch", key=chart_key)
+            except (ValueError, TypeError, KeyError):
+                st.warning("Не удалось отобразить график: данные графика некорректны или отсутствуют.")
     sql = response.sql or (response.result.sql if response.result else None)
     if sql:
         with st.expander("SQL-запрос"):
@@ -34,14 +53,14 @@ def render_chat(client: BackendClient, session: dict) -> None:
     if st.button("Очистить диалог"):
         session["messages"].clear()
         session["id"] = str(uuid4())
-    for message in session["messages"]:
+    for index, message in enumerate(session["messages"]):
         with st.chat_message(message["role"]):
             if "error" in message:
                 st.error(message["error"])
             elif message["role"] == "user":
                 st.write(message["text"])
             else:
-                render_response(message["response"])
+                render_response(message["response"], f"chart-{session['id']}-{index}")
     question = st.chat_input("Задай вопрос о данных", max_chars=Settings.integer("CHAT_QUESTION_MAX_LENGTH"))
     if question and question.strip():
         question = question.strip()
@@ -53,7 +72,7 @@ def render_chat(client: BackendClient, session: dict) -> None:
                 with st.spinner("Получаю ответ…"):
                     response = client.chat(question, session["source_id"], session["id"])
                 session["messages"].append({"role": "assistant", "response": response})
-                render_response(response)
+                render_response(response, f"chart-{session['id']}-{len(session['messages']) - 1}")
             except BackendError as error:
                 session["messages"].append({"role": "assistant", "error": str(error)})
                 st.error(str(error))
@@ -153,7 +172,7 @@ def main() -> None:
                         st.error(str(error))
         else:
             endpoint = "test"
-            scenario = st.selectbox("Тестовый сценарий чата", ["Таблица", "Пустой результат", "Ошибка"], help="Выбирает заранее подготовленный ответ для проверки интерфейса.")
+            scenario = st.selectbox("Тестовый сценарий чата", ["Таблица", "Столбчатый график", "Линейный график", "Одно число", "Пустой результат", "Ошибка"], help="Выбирает заранее подготовленный ответ для проверки интерфейса.")
             client = TestBackend(scenario)
         check = st.button("Проверить подключение", help="В тестовом режиме проверяет доступ к каталогу базы, в режиме HTTP — ответ API со списком источников.")
         try:
