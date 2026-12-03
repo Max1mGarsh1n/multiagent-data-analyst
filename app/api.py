@@ -1,19 +1,13 @@
 from collections import defaultdict, deque
 from threading import Lock
 
-try:
-    from dotenv import load_dotenv
-
-    load_dotenv()
-except ImportError:  # pragma: no cover
-    pass
-
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import URL
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.agents.sql_agent import answer_question
+from app.config import Settings
 from app.connectors.postgres import CatalogError, read_schema
 from app.connectors.sources import create_source, delete_source, get_source, list_sources as configured_sources, update_source
 from app.contracts.chat import ChatResponse, SourceInfo
@@ -24,7 +18,7 @@ from app.rag.retriever import get_catalog, source_schema_name, source_url
 
 
 class ChatRequest(BaseModel):
-    question: str = Field(min_length=1, max_length=10000)
+    question: str = Field(min_length=1, max_length=Settings.integer("CHAT_QUESTION_MAX_LENGTH"))
     source_id: str = Field(min_length=1)
     session_id: str = Field(min_length=1)
 
@@ -32,11 +26,11 @@ class ChatRequest(BaseModel):
 class SourceRequest(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     host: str = Field(min_length=1, max_length=253)
-    port: int = Field(default=5432, ge=1, le=65535)
+    port: int = Field(default_factory=lambda: Settings.integer("SOURCE_FORM_PORT"), ge=1, le=65535)
     database: str = Field(min_length=1, max_length=200)
     username: str = Field(min_length=1, max_length=200)
     password: str = Field(default="", max_length=1000, repr=False)
-    schema_name: str = Field(default="public", alias="schema", min_length=1, max_length=200)
+    schema_name: str = Field(default_factory=lambda: Settings.text("SOURCE_FORM_SCHEMA"), alias="schema", min_length=1, max_length=200)
 
 
 class SourceUpdateRequest(SourceRequest):
@@ -45,8 +39,7 @@ class SourceUpdateRequest(SourceRequest):
 
 app = FastAPI(title="Multiagent Data Analyst API", version="0.1.0")
 
-_MAX_SESSION_MESSAGES = 12
-_SESSIONS: dict[tuple[str, str], deque[dict[str, str]]] = defaultdict(lambda: deque(maxlen=_MAX_SESSION_MESSAGES))
+_SESSIONS: dict[tuple[str, str], deque[dict[str, str]]] = defaultdict(lambda: deque(maxlen=Settings.integer("CHAT_HISTORY_MAX_MESSAGES")))
 _SESSION_LOCK = Lock()
 
 

@@ -8,10 +8,11 @@ from uuid import uuid4
 from sqlalchemy import URL
 
 from app.contracts.chat import SourceInfo
+from app.config import Settings
 
 
 _LOCK = RLock()
-_PATH = Path(__file__).resolve().parents[2] / ".sources.local.json"
+_PATH = Path(__file__).resolve().parents[2] / Settings.text("SOURCE_CONFIG_PATH")
 
 
 class SourceRecord(TypedDict):
@@ -39,7 +40,7 @@ def _load() -> list[SourceRecord]:
 
 def list_sources() -> list[SourceInfo]:
     with _LOCK:
-        configured = [SourceInfo(id="demo", title="PostgreSQL · Настройки окружения")] if os.getenv("SOURCE_DATABASE_URL") else []
+        configured = [SourceInfo(id="demo", title="PostgreSQL · Настройки окружения")] if Settings.text("SOURCE_DATABASE_URL", allow_empty=True) else []
         return [*configured, *[SourceInfo(id=item["id"], title=item["title"]) for item in _load()]]
 
 

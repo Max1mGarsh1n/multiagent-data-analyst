@@ -5,6 +5,7 @@ from sqlalchemy import URL, make_url
 from sqlalchemy.exc import ArgumentError
 
 from app.connectors.postgres import read_schema
+from app.config import Settings
 from app.contracts.schema import SchemaContext, TableDoc, qualified_name, quote_identifier
 
 
@@ -14,7 +15,7 @@ def source_url(source_id: str = "demo") -> URL:
         from app.connectors.sources import get_source, source_url as configured_source_url
         return configured_source_url(get_source(source_id))
     try:
-        configured_url = os.getenv("SOURCE_DATABASE_URL")
+        configured_url = Settings.text("SOURCE_DATABASE_URL", allow_empty=True)
         if configured_url:
             url = make_url(configured_url)
             if url.drivername not in {"postgres", "postgresql", "postgresql+psycopg"}:
@@ -22,11 +23,11 @@ def source_url(source_id: str = "demo") -> URL:
             return url.set(drivername="postgresql+psycopg")
         return URL.create(
             "postgresql+psycopg",
-            username="postgres",
-            password=os.getenv("POSTGRES_PASSWORD", "postgres"),
-            host="127.0.0.1",
-            port=int(os.getenv("POSTGRES_PORT", "5433")),
-            database="demo",
+            username=Settings.text("POSTGRES_USER"),
+            password=Settings.text("POSTGRES_PASSWORD", allow_empty=True),
+            host=Settings.text("POSTGRES_HOST"),
+            port=Settings.integer("POSTGRES_PORT"),
+            database=Settings.text("SOURCE_DEFAULT_DATABASE"),
         )
     except (ArgumentError, ValueError):
         raise ValueError("Некорректное подключение. Проверь SOURCE_DATABASE_URL или POSTGRES_PORT.") from None
@@ -37,10 +38,10 @@ def source_schema_name(source_id: str = "demo") -> str:
     if source_id != "demo":
         from app.connectors.sources import get_source
         return get_source(source_id)["schema"]
-    return os.getenv("SOURCE_SCHEMA", "bookings").strip() or "bookings"
+    return Settings.text("SOURCE_SCHEMA").strip()
 
 
-def resolve_top_k(top_k: int | None = None, *, default: int = 8) -> int:
+def resolve_top_k(top_k: int | None = None, *, default: int | None = None) -> int:
     """Resolve top_k from explicit value, RAG_TOP_K env var, or default."""
     if top_k is not None:
         return top_k
@@ -50,7 +51,7 @@ def resolve_top_k(top_k: int | None = None, *, default: int = 8) -> int:
             return int(raw)
         except ValueError:
             raise ValueError("RAG_TOP_K должен быть целым числом.") from None
-    return default
+    return default if default is not None else Settings.integer("RAG_TOP_K")
 
 
 def get_catalog(source_id: str, *, include_views: bool = False, include_profiles: bool = True) -> list[TableDoc]:
@@ -58,10 +59,11 @@ def get_catalog(source_id: str, *, include_views: bool = False, include_profiles
     return read_schema(source_url(source_id), source_schema_name(source_id), include_views=include_views, include_profiles=include_profiles)
 
 
-def retrieve_schema(question: str, source_id: str, top_k: int = 8, *, include_views: bool = False, include_profiles: bool = True) -> SchemaContext:
+def retrieve_schema(question: str, source_id: str, top_k: int | None = None, *, include_views: bool = False, include_profiles: bool = True) -> SchemaContext:
     """Find top-k tables and add intermediate tables on foreign-key paths."""
     if not isinstance(question, str) or not question.strip():
         raise ValueError("Вопрос должен быть непустой строкой.")
+    top_k = resolve_top_k(top_k)
     if type(top_k) is not int or top_k < 1:
         raise ValueError("top_k должен быть положительным целым числом.")
     from app.rag.indexer import IndexError, search_catalog, source_fingerprint

@@ -1,6 +1,5 @@
 import hashlib
 import json
-import os
 from functools import lru_cache
 from pathlib import Path
 from collections.abc import Iterable
@@ -10,6 +9,7 @@ from sqlalchemy import URL, create_engine, text
 from sqlalchemy.exc import ProgrammingError
 
 from app.contracts.schema import TableDoc
+from app.config import Settings
 
 if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
@@ -29,7 +29,7 @@ class IndexError(RuntimeError):
 @lru_cache(maxsize=1)
 def embedding_model() -> "SentenceTransformer":
     from sentence_transformers import SentenceTransformer
-    path = Path(os.environ.get("RAG_MODEL_PATH", "").strip() or "C:/Temp/codex_iis_database/e5-base")
+    path = Path(Settings.text("RAG_MODEL_PATH"))
     try:
         with (path / "model.safetensors").open("rb") as weights:
             digest = hashlib.file_digest(weights, "sha256").hexdigest()
@@ -41,7 +41,7 @@ def embedding_model() -> "SentenceTransformer":
 
 
 def analyst_url() -> URL:
-    return URL.create("postgresql+psycopg", username="postgres", password=os.getenv("POSTGRES_PASSWORD", "postgres"), host="127.0.0.1", port=int(os.getenv("POSTGRES_PORT", "5433")), database="analyst")
+    return URL.create("postgresql+psycopg", username=Settings.text("POSTGRES_USER"), password=Settings.text("POSTGRES_PASSWORD", allow_empty=True), host=Settings.text("POSTGRES_HOST"), port=Settings.integer("POSTGRES_PORT"), database=Settings.text("ANALYST_DATABASE"))
 
 
 def source_fingerprint(url: URL, schema: str) -> str:
@@ -64,7 +64,7 @@ def index_catalog(source_id: str, tables: list[TableDoc], fingerprint: str) -> i
     tables = [table.model_copy(update={"profile": None, "columns": [column.model_copy(update={"profile": None, "sample_values": []}) for column in table.columns]}) for table in tables]
     texts = [document(table) for table in tables]
     vectors = embedding_model().encode(["passage: " + value for value in texts], normalize_embeddings=True, show_progress_bar=False)
-    engine = create_engine(analyst_url(), connect_args={"connect_timeout": 5}, hide_parameters=True)
+    engine = create_engine(analyst_url(), connect_args={"connect_timeout": Settings.integer("DATABASE_CONNECT_TIMEOUT_SECONDS")}, hide_parameters=True)
     try:
         with engine.begin() as connection:
             connection.execute(text("CREATE TABLE IF NOT EXISTS public.schema_search_docs (source_id text NOT NULL, source_fingerprint text NOT NULL, model_revision text NOT NULL, schema_name text NOT NULL, table_name text NOT NULL, document text NOT NULL, table_json jsonb NOT NULL, embedding vector(768) NOT NULL, PRIMARY KEY (source_id, schema_name, table_name))"))
@@ -77,7 +77,7 @@ def index_catalog(source_id: str, tables: list[TableDoc], fingerprint: str) -> i
 
 
 def delete_index(source_id: str) -> None:
-    engine = create_engine(analyst_url(), connect_args={"connect_timeout": 5}, hide_parameters=True)
+    engine = create_engine(analyst_url(), connect_args={"connect_timeout": Settings.integer("DATABASE_CONNECT_TIMEOUT_SECONDS")}, hide_parameters=True)
     try:
         with engine.begin() as connection:
             exists = connection.execute(text("SELECT to_regclass('public.schema_search_docs') IS NOT NULL")).scalar_one()
@@ -88,7 +88,7 @@ def delete_index(source_id: str) -> None:
 
 
 def search_catalog(source_id: str, question: str, fingerprint: str, top_k: int, *, include_views: bool = False) -> tuple[list[TableDoc], list[TableDoc]]:
-    engine = create_engine(analyst_url(), connect_args={"connect_timeout": 5}, hide_parameters=True)
+    engine = create_engine(analyst_url(), connect_args={"connect_timeout": Settings.integer("DATABASE_CONNECT_TIMEOUT_SECONDS")}, hide_parameters=True)
     try:
         with engine.connect() as connection:
             try:

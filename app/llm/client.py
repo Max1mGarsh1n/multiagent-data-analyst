@@ -1,4 +1,3 @@
-import os
 from dataclasses import dataclass
 from typing import TypeVar
 
@@ -6,6 +5,7 @@ from openai import OpenAI
 from pydantic import BaseModel, ValidationError
 
 from app.llm.json_utils import extract_json_object, strip_thinking
+from app.config import Settings
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -25,11 +25,11 @@ class LLMSettings:
     @classmethod
     def from_env(cls) -> "LLMSettings":
         return cls(
-            base_url=os.getenv("LLM_BASE_URL", "http://localhost:11434/v1").rstrip("/"),
-            api_key=os.getenv("LLM_API_KEY", "ollama"),
-            model=os.getenv("LLM_MODEL", "qwen2.5-coder:7b"),
-            timeout=float(os.getenv("LLM_TIMEOUT_SECONDS", "120")),
-            max_tokens=int(os.getenv("LLM_MAX_TOKENS", "1024")),
+            base_url=Settings.text("LLM_BASE_URL").rstrip("/"),
+            api_key=Settings.text("LLM_API_KEY"),
+            model=Settings.text("LLM_MODEL"),
+            timeout=Settings.decimal("LLM_TIMEOUT_SECONDS"),
+            max_tokens=Settings.integer("LLM_MAX_TOKENS"),
         )
 
 
