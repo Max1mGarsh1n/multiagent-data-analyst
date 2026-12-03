@@ -1,5 +1,4 @@
 import json
-import os
 from typing import Callable, Sequence
 
 from pydantic import BaseModel, Field
@@ -10,10 +9,10 @@ from app.contracts.analysis import AnalysisResult
 from app.contracts.chat import ChatResponse, QueryResult
 from app.llm.client import LLMError, LocalLLMClient
 from app.rag.retriever import resolve_top_k, retrieve_schema, source_schema_name, source_url
+from app.config import Settings
 
 AnalyzerFn = Callable[[str, QueryResult], AnalysisResult]
 
-_PREVIEW_ROW_LIMIT = 50
 
 
 class SQLPlan(BaseModel):
@@ -52,7 +51,7 @@ def _format_history(history: Sequence[dict[str, str]] | None) -> list[dict[str, 
     if not history:
         return []
     # Keep only recent turns to protect the 8K context budget on 4GB VRAM
-    return [dict(item) for item in history[-6:]]
+    return [dict(item) for item in history[-Settings.integer("CHAT_HISTORY_CONTEXT_MESSAGES"):]]
 
 
 def _fallback_answer(result: QueryResult) -> str:
@@ -64,7 +63,7 @@ def _fallback_answer(result: QueryResult) -> str:
 
 def _summarize_temporarily(question: str, result: QueryResult, client: LocalLLMClient) -> str:
     """Temporary LLM summary fallback until the dedicated analytics module is plugged in."""
-    preview_rows = result.rows[:_PREVIEW_ROW_LIMIT]
+    preview_rows = result.rows[:Settings.integer("SQL_SUMMARY_PREVIEW_ROWS")]
     preview_row_count = len(preview_rows)
     warnings: list[str] = []
     if result.row_count > preview_row_count:
@@ -111,7 +110,7 @@ def answer_question(
 ) -> ChatResponse:
     """Run Schema-RAG -> SQL generation -> read-only execution (with self-correction) -> analysis."""
     effective_top_k = resolve_top_k(top_k)
-    retries = max_retries if max_retries is not None else int(os.getenv("SQL_MAX_RETRIES", "2"))
+    retries = max_retries if max_retries is not None else Settings.integer("SQL_MAX_RETRIES", minimum=0)
 
     schema_ctx = retrieve_schema(question, source_id, top_k=effective_top_k)
     schema_prompt = schema_ctx.to_prompt()

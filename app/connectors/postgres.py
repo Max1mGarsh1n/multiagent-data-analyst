@@ -8,6 +8,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.engine import Connection
 
 from app.contracts.schema import ColumnDoc, ColumnProfile, ForeignKeyDoc, TableDoc, TableProfile, UniqueConstraintDoc, ValueCount
+from app.config import Settings
 
 
 TABLES_SQL = text("""
@@ -73,32 +74,36 @@ def sample_bounds(values: list[str], base_type: str) -> tuple[str | None, str | 
 
 def profile_tables(connection: Connection, tables: dict[int, TableDoc], base_types: dict[tuple[int, str], str]) -> None:
     """Bound sample size, each statement, and the total profiling time."""
-    deadline = monotonic() + 10
+    deadline = monotonic() + Settings.integer("PROFILE_TOTAL_TIMEOUT_SECONDS")
+    row_limit = Settings.integer("PROFILE_ROW_LIMIT")
+    max_length = Settings.integer("PROFILE_VALUE_MAX_LENGTH")
+    distinct_limit = Settings.integer("PROFILE_DISTINCT_LIMIT")
+    top_limit = Settings.integer("PROFILE_TOP_VALUES")
     for oid, table in tables.items():
         if table.kind != "table" or not table.columns or monotonic() >= deadline:
-            table.profile = TableProfile(status="skipped", message="Представление или исчерпан общий лимит времени.")
+            table.profile = TableProfile(status="skipped", row_limit=row_limit, message="Представление или исчерпан общий лимит времени.")
             continue
         try:
             with connection.begin_nested():
-                timeout_ms = max(1, min(2000, int((deadline - monotonic()) * 1000)))
+                timeout_ms = max(1, min(Settings.integer("PROFILE_TABLE_TIMEOUT_MS"), int((deadline - monotonic()) * 1000)))
                 connection.execute(text("SELECT set_config('statement_timeout', :timeout, true)"), {"timeout": f"{timeout_ms}ms"})
                 relation = sql_table(table.name, *(sql_column(item.name) for item in table.columns), schema=table.schema_name)
-                query = select(*(func.left(cast(item, Text), 161) for item in relation.c)).select_from(relation).limit(1000)
+                query = select(*(func.left(cast(item, Text), max_length + 1) for item in relation.c)).select_from(relation).limit(row_limit)
                 rows = connection.execute(query).all()
                 profiles = []
                 for index, column in enumerate(table.columns):
                     values = [row[index] for row in rows if row[index] is not None]
-                    truncated = any(len(value) > 160 for value in values)
-                    counts = Counter(value[:160] for value in values)
+                    truncated = any(len(value) > max_length for value in values)
+                    counts = Counter(value[:max_length] for value in values)
                     bounds = (None, None) if truncated else sample_bounds(values, base_types[(oid, column.name)])
-                    value_limit = 50 if not truncated and len(counts) <= 50 else 5
+                    value_limit = distinct_limit if not truncated and len(counts) <= distinct_limit else top_limit
                     top_values = [ValueCount(value=value, count=count) for value, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:value_limit]]
                     profiles.append(ColumnProfile(sample_rows=len(rows), null_count=len(rows) - len(values), distinct_count=None if truncated else len(counts), top_values=top_values, values_truncated=truncated, minimum=bounds[0], maximum=bounds[1]))
                 for column, profile in zip(table.columns, profiles):
                     column.profile = profile
-                table.profile = TableProfile(status="sampled" if rows else "empty", sample_rows=len(rows))
+                table.profile = TableProfile(status="sampled" if rows else "empty", row_limit=row_limit, sample_rows=len(rows))
         except SQLAlchemyError:
-            table.profile = TableProfile(status="error", message="Статистика недоступна: таймаут, изменение таблицы или недостаточно прав.")
+            table.profile = TableProfile(status="error", row_limit=row_limit, message="Статистика недоступна: таймаут, изменение таблицы или недостаточно прав.")
 
 
 def read_schema(database_url: str | URL, schema_name: str, *, include_views: bool = False, include_profiles: bool = True) -> list[TableDoc]:
@@ -109,7 +114,7 @@ def read_schema(database_url: str | URL, schema_name: str, *, include_views: boo
         url = make_url(database_url)
         if url.drivername not in {"postgres", "postgresql", "postgresql+psycopg"}:
             raise ValueError("Unsupported database driver")
-        engine = create_engine(url.set(drivername="postgresql+psycopg"), connect_args={"connect_timeout": 5}, hide_parameters=True)
+        engine = create_engine(url.set(drivername="postgresql+psycopg"), connect_args={"connect_timeout": Settings.integer("DATABASE_CONNECT_TIMEOUT_SECONDS")}, hide_parameters=True)
     except (SQLAlchemyError, ValueError):
         raise ValueError("Некорректное подключение PostgreSQL.") from None
     try:
@@ -119,7 +124,7 @@ def read_schema(database_url: str | URL, schema_name: str, *, include_views: boo
                 connection.execute(text("SET LOCAL search_path = pg_catalog"))
                 connection.execute(text("SET LOCAL DateStyle = 'ISO, YMD'"))
                 connection.execute(text("SET LOCAL TIME ZONE 'UTC'"))
-                connection.execute(text("SET LOCAL statement_timeout = '10s'"))
+                connection.execute(text("SELECT set_config('statement_timeout', :timeout, true)"), {"timeout": f"{Settings.integer('DATABASE_STATEMENT_TIMEOUT_SECONDS')}s"})
                 schema = connection.execute(
                     text("SELECT has_schema_privilege(oid, 'USAGE') FROM pg_namespace WHERE nspname = :schema"),
                     {"schema": schema_name},

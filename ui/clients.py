@@ -9,6 +9,7 @@ from urllib.request import Request, urlopen
 from pydantic import TypeAdapter, ValidationError
 
 from app.connectors.postgres import CatalogError
+from app.config import Settings
 from app.contracts.chat import ChatResponse, QueryResult, SourceInfo
 from app.contracts.schema import TableDoc
 from app.rag.retriever import get_catalog
@@ -51,7 +52,8 @@ class TestBackend:
 
 
 class HttpBackend:
-    def __init__(self, base_url: str, timeout: float = 180) -> None:
+    def __init__(self, base_url: str, timeout: float | None = None) -> None:
+        timeout = timeout if timeout is not None else Settings.decimal("API_TIMEOUT_SECONDS")
         try:
             parsed = urlsplit(base_url)
             if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:

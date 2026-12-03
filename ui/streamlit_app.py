@@ -1,4 +1,3 @@
-import os
 import sys
 from pathlib import Path
 from uuid import uuid4
@@ -8,6 +7,7 @@ import streamlit as st
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.contracts.chat import ChatResponse
+from app.config import Settings
 from app.contracts.schema import TableDoc, qualified_name
 from ui.backend import BackendClient, BackendError
 from ui.clients import HttpBackend, TestBackend
@@ -42,7 +42,7 @@ def render_chat(client: BackendClient, session: dict) -> None:
                 st.write(message["text"])
             else:
                 render_response(message["response"])
-    question = st.chat_input("Задай вопрос о данных", max_chars=10000)
+    question = st.chat_input("Задай вопрос о данных", max_chars=Settings.integer("CHAT_QUESTION_MAX_LENGTH"))
     if question and question.strip():
         question = question.strip()
         session["messages"].append({"role": "user", "text": question})
@@ -111,7 +111,7 @@ def render_catalog(client: BackendClient, session: dict) -> None:
             column = st.selectbox("Примеры значений колонки", table.columns, format_func=lambda item: item.name)
             if column.profile:
                 if column.profile.values_truncated:
-                    st.warning("Длинные значения сокращены до 160 символов. Частоты объединяют совпадающие начала значений; число уникальных значений не определено.")
+                    st.warning("Длинные значения сокращены. Частоты объединяют совпадающие начала значений; число уникальных значений не определено.")
                 if column.profile.top_values:
                     st.dataframe([{"Значение": item.value, "Частота в выборке": item.count} for item in column.profile.top_values], hide_index=True, width="stretch")
                 else:
@@ -124,21 +124,21 @@ def main() -> None:
     with st.sidebar:
         mode = st.selectbox("Подключение", ["Тестовый режим", "HTTP API"], help="Тестовый режим показывает примеры ответов. HTTP API подключает интерфейс к серверу приложения.")
         if mode == "HTTP API":
-            endpoint = st.text_input("Адрес API", value=os.getenv("API_BASE_URL", "http://localhost:8000"), help="Адрес сервера приложения, а не базы данных. localhost означает этот компьютер.")
+            endpoint = st.text_input("Адрес API", value=Settings.text("API_BASE_URL"), help="Адрес сервера приложения, а не базы данных. localhost означает этот компьютер.")
             try:
-                client: BackendClient = HttpBackend(endpoint, timeout=float(os.getenv("API_TIMEOUT_SECONDS", "180")))
+                client: BackendClient = HttpBackend(endpoint, timeout=Settings.decimal("API_TIMEOUT_SECONDS"))
             except (BackendError, ValueError):
                 st.error("Проверь адрес API и API_TIMEOUT_SECONDS.")
                 st.stop()
             with st.expander("Добавить PostgreSQL"):
                 with st.form("add_source"):
                     title = st.text_input("Название подключения")
-                    host = st.text_input("Адрес сервера", value="127.0.0.1")
-                    port = st.number_input("Порт PostgreSQL", min_value=1, max_value=65535, value=5432)
+                    host = st.text_input("Адрес сервера", value=Settings.text("SOURCE_FORM_HOST"))
+                    port = st.number_input("Порт PostgreSQL", min_value=1, max_value=65535, value=Settings.integer("SOURCE_FORM_PORT"))
                     database = st.text_input("База данных")
                     username = st.text_input("Пользователь")
                     password = st.text_input("Пароль", type="password")
-                    schema = st.text_input("Схема", value="public")
+                    schema = st.text_input("Схема", value=Settings.text("SOURCE_FORM_SCHEMA"))
                     st.caption("Пароль сохраняется в локальном файле настроек API без шифрования.")
                     submitted = st.form_submit_button("Добавить подключение")
                 if submitted:

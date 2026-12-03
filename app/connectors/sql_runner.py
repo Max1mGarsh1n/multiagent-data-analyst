@@ -1,4 +1,3 @@
-import os
 from datetime import date, datetime, time
 from decimal import Decimal
 from time import perf_counter
@@ -9,6 +8,7 @@ from sqlalchemy import URL, create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.connectors.sql_guard import UnsafeSQLError, validate_readonly_sql
+from app.config import Settings
 from app.contracts.chat import QueryResult
 
 
@@ -48,23 +48,26 @@ def execute_readonly_sql(
     *,
     schema_name: str | None = None,
     max_rows: int | None = None,
-    statement_timeout_seconds: int = 10,
+    statement_timeout_seconds: int | None = None,
 ) -> QueryResult:
     """Validate and run a single read-only SELECT query inside an isolated transaction."""
     safe_sql = validate_readonly_sql(sql)
-    limit = max_rows if max_rows is not None else int(os.getenv("SQL_MAX_ROWS", "200"))
+    limit = max_rows if max_rows is not None else Settings.integer("SQL_MAX_ROWS")
+    timeout = statement_timeout_seconds if statement_timeout_seconds is not None else Settings.integer("DATABASE_STATEMENT_TIMEOUT_SECONDS")
+    if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout < 1:
+        raise ValueError("statement_timeout_seconds должен быть положительным целым числом.")
     if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
         raise ValueError("max_rows должен быть положительным целым числом.")
 
     wrapped_sql = f"SELECT * FROM (\n{safe_sql}\n) AS _agent_query LIMIT {limit + 1}"
-    engine = create_engine(database_url, connect_args={"connect_timeout": 5}, hide_parameters=True)
+    engine = create_engine(database_url, connect_args={"connect_timeout": Settings.integer("DATABASE_CONNECT_TIMEOUT_SECONDS")}, hide_parameters=True)
     started = perf_counter()
 
     try:
         with engine.connect().execution_options(isolation_level="REPEATABLE READ") as connection:
             with connection.begin():
                 connection.execute(text("SET TRANSACTION READ ONLY"))
-                connection.execute(text(f"SET LOCAL statement_timeout = '{int(statement_timeout_seconds)}s'"))
+                connection.execute(text(f"SET LOCAL statement_timeout = '{timeout}s'"))
                 connection.execute(text("SET LOCAL DateStyle = 'ISO, YMD'"))
                 connection.execute(text("SET LOCAL TIME ZONE 'UTC'"))
                 if schema_name and schema_name.strip():

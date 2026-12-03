@@ -229,12 +229,12 @@ class TestSqlAgentIntegration(unittest.TestCase):
             self.assertEqual(resolve_top_k(5), 5)
             self.assertEqual(resolve_top_k(None), 3)
         with patch.dict(os.environ, {"RAG_TOP_K": "  "}):
-            self.assertEqual(resolve_top_k(None), 8)
+            self.assertEqual(resolve_top_k(None), 3)
         with patch.dict(os.environ, {"RAG_TOP_K": "abc"}):
             with self.assertRaises(ValueError):
                 resolve_top_k(None)
         with patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(resolve_top_k(None), 8)
+            self.assertEqual(resolve_top_k(None), 3)
             self.assertEqual(resolve_top_k(4), 4)
 
     def test_cli_uses_same_top_k_precedence_with_and_without_ask(self) -> None:
@@ -282,7 +282,7 @@ class TestSqlAgentIntegration(unittest.TestCase):
             self.assertEqual(main(), 0)
             self.assertEqual(mock_ask.call_args.kwargs["top_k"], 3)
 
-        # 3. Default 8 applies when both --top-k and RAG_TOP_K are unset
+        # 3. The example configuration applies when both --top-k and RAG_TOP_K are unset
         with (
             patch.dict(os.environ, {}, clear=True),
             patch("app.__main__.retrieve_schema", return_value=schema_ctx) as mock_retrieve,
@@ -290,7 +290,7 @@ class TestSqlAgentIntegration(unittest.TestCase):
             patch("builtins.print"),
         ):
             self.assertEqual(main(), 0)
-            self.assertEqual(mock_retrieve.call_args.args[2], 8)
+            self.assertEqual(mock_retrieve.call_args.args[2], 3)
 
         with (
             patch.dict(os.environ, {}, clear=True),
@@ -299,7 +299,23 @@ class TestSqlAgentIntegration(unittest.TestCase):
             patch("builtins.print"),
         ):
             self.assertEqual(main(), 0)
-            self.assertEqual(mock_ask.call_args.kwargs["top_k"], 8)
+            self.assertEqual(mock_ask.call_args.kwargs["top_k"], 3)
+
+
+class TestConfiguration(unittest.TestCase):
+    def test_defaults_overrides_and_validation(self) -> None:
+        from app.config import Settings
+        from app.rag.indexer import analyst_url
+
+        with patch.dict(os.environ, {"POSTGRES_HOST": "db.example", "POSTGRES_PORT": "6543", "PROFILE_ROW_LIMIT": "25"}):
+            self.assertEqual(analyst_url().host, "db.example")
+            self.assertEqual(analyst_url().port, 6543)
+            self.assertEqual(Settings.integer("PROFILE_ROW_LIMIT"), 25)
+        with patch.dict(os.environ, {"PROFILE_ROW_LIMIT": "0"}):
+            with self.assertRaises(ValueError):
+                Settings.integer("PROFILE_ROW_LIMIT")
+        with patch.dict(os.environ, {"PROFILE_ROW_LIMIT": ""}):
+            self.assertEqual(Settings.integer("PROFILE_ROW_LIMIT"), 1000)
 
 
 class TestSourceSwitching(unittest.TestCase):

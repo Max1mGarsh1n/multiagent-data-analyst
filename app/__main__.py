@@ -1,13 +1,6 @@
 import argparse
 import sys
 
-try:
-    from dotenv import load_dotenv
-
-    load_dotenv()
-except ImportError:  # pragma: no cover
-    pass
-
 from app.connectors.postgres import CatalogError
 from app.rag.indexer import IndexError
 from app.rag.retriever import resolve_top_k, retrieve_schema

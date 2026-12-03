@@ -2,6 +2,7 @@ import json
 from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
+from app.config import Settings
 
 
 def quote_identifier(value: str) -> str:
@@ -33,7 +34,7 @@ class ColumnProfile(BaseModel):
 
 class TableProfile(BaseModel):
     status: Literal["sampled", "empty", "skipped", "error"]
-    row_limit: int = 1000
+    row_limit: int = Field(default_factory=lambda: Settings.integer("PROFILE_ROW_LIMIT"))
     sample_rows: int = 0
     message: str = ""
 
