@@ -5,6 +5,7 @@ from time import monotonic
 
 from sqlalchemy import URL, Text, cast, column as sql_column, create_engine, func, make_url, select, table as sql_table, text
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.engine import Connection
 
 from app.contracts.schema import ColumnDoc, ColumnProfile, ForeignKeyDoc, TableDoc, TableProfile, UniqueConstraintDoc, ValueCount
 
@@ -70,7 +71,7 @@ def sample_bounds(values: list[str], base_type: str) -> tuple[str | None, str | 
         return None, None
 
 
-def profile_tables(connection, tables: dict, base_types: dict) -> None:
+def profile_tables(connection: Connection, tables: dict[int, TableDoc], base_types: dict[tuple[int, str], str]) -> None:
     """Bound sample size, each statement, and the total profiling time."""
     deadline = monotonic() + 10
     for oid, table in tables.items():

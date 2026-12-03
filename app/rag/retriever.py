@@ -8,11 +8,11 @@ from app.connectors.postgres import read_schema
 from app.contracts.schema import SchemaContext, TableDoc, qualified_name, quote_identifier
 
 
-DEMO_CATEGORICAL_COLUMNS = {("bookings", "flights", "status"), ("bookings", "seats", "fare_conditions"), ("bookings", "ticket_flights", "fare_conditions")}
-
-
-def source_url() -> URL:
+def source_url(source_id: str = "demo") -> URL:
     """Resolve the demo connection from process environment variables."""
+    if source_id != "demo":
+        from app.connectors.sources import get_source, source_url as configured_source_url
+        return configured_source_url(get_source(source_id))
     try:
         configured_url = os.getenv("SOURCE_DATABASE_URL")
         if configured_url:
@@ -32,8 +32,11 @@ def source_url() -> URL:
         raise ValueError("Некорректное подключение. Проверь SOURCE_DATABASE_URL или POSTGRES_PORT.") from None
 
 
-def source_schema_name() -> str:
+def source_schema_name(source_id: str = "demo") -> str:
     """Resolve the target PostgreSQL schema name from environment variables."""
+    if source_id != "demo":
+        from app.connectors.sources import get_source
+        return get_source(source_id)["schema"]
     return os.getenv("SOURCE_SCHEMA", "bookings").strip() or "bookings"
 
 
@@ -52,9 +55,7 @@ def resolve_top_k(top_k: int | None = None, *, default: int = 8) -> int:
 
 def get_catalog(source_id: str, *, include_views: bool = False, include_profiles: bool = True) -> list[TableDoc]:
     """Return the catalog of the configured demo source."""
-    if source_id != "demo":
-        raise ValueError("Неизвестный источник. В v0 доступен source_id='demo'.")
-    return read_schema(source_url(), source_schema_name(), include_views=include_views, include_profiles=include_profiles)
+    return read_schema(source_url(source_id), source_schema_name(source_id), include_views=include_views, include_profiles=include_profiles)
 
 
 def retrieve_schema(question: str, source_id: str, top_k: int = 8, *, include_views: bool = False, include_profiles: bool = True) -> SchemaContext:
@@ -63,10 +64,8 @@ def retrieve_schema(question: str, source_id: str, top_k: int = 8, *, include_vi
         raise ValueError("Вопрос должен быть непустой строкой.")
     if type(top_k) is not int or top_k < 1:
         raise ValueError("top_k должен быть положительным целым числом.")
-    if source_id != "demo":
-        raise ValueError("Неизвестный источник. В v1 доступен source_id='demo'.")
     from app.rag.indexer import IndexError, search_catalog, source_fingerprint
-    selected, catalog = search_catalog(source_id, question, source_fingerprint(source_url(), source_schema_name()), top_k, include_views=include_views)
+    selected, catalog = search_catalog(source_id, question, source_fingerprint(source_url(source_id), source_schema_name(source_id)), top_k, include_views=include_views)
     if not include_views:
         selected = [table for table in selected if table.kind == "table"]
         catalog = [table for table in catalog if table.kind == "table"]
@@ -104,10 +103,7 @@ def retrieve_schema(question: str, source_id: str, top_k: int = 8, *, include_vi
             continue
         columns = []
         for column in table.columns:
-            profile = column.profile
-            allowed = source_id == "demo" and (table.schema_name, table.name, column.name) in DEMO_CATEGORICAL_COLUMNS
-            values = [item.value for item in profile.top_values] if allowed and profile and not profile.values_truncated and profile.distinct_count is not None and profile.distinct_count <= 50 else []
-            columns.append(column.model_copy(update={"profile": None, "sample_values": values}))
+            columns.append(column.model_copy(update={"profile": None, "sample_values": []}))
         tables.append(table.model_copy(update={"columns": columns, "profile": None}))
     join_paths = []
     for table in tables:

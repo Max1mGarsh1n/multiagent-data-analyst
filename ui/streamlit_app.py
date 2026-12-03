@@ -130,6 +130,27 @@ def main() -> None:
             except (BackendError, ValueError):
                 st.error("Проверь адрес API и API_TIMEOUT_SECONDS.")
                 st.stop()
+            with st.expander("Добавить PostgreSQL"):
+                with st.form("add_source"):
+                    title = st.text_input("Название подключения")
+                    host = st.text_input("Адрес сервера", value="127.0.0.1")
+                    port = st.number_input("Порт PostgreSQL", min_value=1, max_value=65535, value=5432)
+                    database = st.text_input("База данных")
+                    username = st.text_input("Пользователь")
+                    password = st.text_input("Пароль", type="password")
+                    schema = st.text_input("Схема", value="public")
+                    st.caption("Пароль сохраняется в локальном файле настроек API без шифрования.")
+                    submitted = st.form_submit_button("Добавить подключение")
+                if submitted:
+                    try:
+                        added = client.add_source({"title": title, "host": host, "port": port, "database": database, "username": username, "password": password, "schema": schema})
+                        st.session_state["selected_source_id"] = added.id
+                        if added.index_error:
+                            st.warning(f"Подключение сохранено, но индекс не построен: {added.index_error}")
+                        else:
+                            st.success(f"Подключение сохранено. Проиндексировано объектов: {added.index_count}.")
+                    except BackendError as error:
+                        st.error(str(error))
         else:
             endpoint = "test"
             scenario = st.selectbox("Тестовый сценарий чата", ["Таблица", "Пустой результат", "Ошибка"], help="Выбирает заранее подготовленный ответ для проверки интерфейса.")
@@ -143,7 +164,48 @@ def main() -> None:
         if not sources:
             st.info("Сервис пока не вернул источники данных.")
             st.stop()
-        source = st.selectbox("Источник", sources, format_func=lambda item: item.title, help="Источник данных для вопросов. Сейчас в тестовом режиме доступна демо-БД; в HTTP-режиме список предоставляет сервер.")
+        selected_id = st.session_state.pop("selected_source_id", None)
+        selected_index = next((i for i, item in enumerate(sources) if item.id == selected_id), 0)
+        source = st.selectbox("Источник", sources, index=selected_index, format_func=lambda item: item.title, help="Источник данных для вопросов. В HTTP-режиме список предоставляет сервер.")
+        notice = st.session_state.pop("source_notice", None)
+        if notice:
+            st.info(notice)
+        if mode == "HTTP API" and source.id != "demo":
+            with st.expander("Управление подключением"):
+                try:
+                    details = client.source_details(source.id)
+                    with st.form(f"edit-{source.id}"):
+                        edit_title = st.text_input("Название", value=details["title"])
+                        edit_host = st.text_input("Сервер", value=details["host"])
+                        edit_port = st.number_input("Порт", min_value=1, max_value=65535, value=details["port"])
+                        edit_database = st.text_input("База", value=details["database"])
+                        edit_username = st.text_input("Имя пользователя", value=details["username"])
+                        edit_schema = st.text_input("Имя схемы", value=details["schema"])
+                        change_password = st.checkbox("Изменить пароль")
+                        edit_password = st.text_input("Новый пароль", type="password")
+                        save = st.form_submit_button("Сохранить изменения")
+                    if save:
+                        values = {"title": edit_title, "host": edit_host, "port": edit_port, "database": edit_database, "username": edit_username, "schema": edit_schema, "password": edit_password if change_password else None}
+                        updated = client.update_source(source.id, values)
+                        st.session_state.get("sessions", {}).pop((mode, endpoint, source.id), None)
+                        st.session_state["selected_source_id"] = source.id
+                        st.session_state["source_notice"] = f"Подключение сохранено, но индекс не построен: {updated.index_error}" if updated.index_error else f"Подключение сохранено. Проиндексировано объектов: {updated.index_count}."
+                        st.rerun()
+                    confirm_delete = st.checkbox("Подтверждаю удаление подключения и его индекса", key=f"confirm-delete-{source.id}")
+                    if st.button("Удалить подключение", disabled=not confirm_delete, key=f"delete-{source.id}"):
+                        client.delete_source(source.id)
+                        st.session_state.get("sessions", {}).pop((mode, endpoint, source.id), None)
+                        st.session_state["source_notice"] = "Подключение и его индекс удалены."
+                        st.rerun()
+                except BackendError as error:
+                    st.error(str(error))
+        if mode == "HTTP API" and st.button("Построить индекс схемы"):
+            try:
+                with st.spinner("Индексирую схему…"):
+                    count = client.index_source(source.id)
+                st.success(f"Проиндексировано объектов: {count}.")
+            except BackendError as error:
+                st.error(str(error))
         if check:
             try:
                 if mode == "Тестовый режим":
