@@ -302,5 +302,93 @@ class TestSqlAgentIntegration(unittest.TestCase):
             self.assertEqual(mock_ask.call_args.kwargs["top_k"], 8)
 
 
+class TestSourceSwitching(unittest.TestCase):
+    def test_blank_model_path_uses_default(self) -> None:
+        import sys
+        from types import SimpleNamespace
+        from app.rag import indexer
+
+        fake_model = object()
+        fake_module = SimpleNamespace(SentenceTransformer=lambda *args, **kwargs: fake_model)
+        with patch.dict(os.environ, {"RAG_MODEL_PATH": ""}), patch.dict(sys.modules, {"sentence_transformers": fake_module}), patch("app.rag.indexer.Path") as path, patch("app.rag.indexer.hashlib.file_digest") as digest:
+            digest.return_value.hexdigest.return_value = indexer.MODEL_SHA256
+            indexer.embedding_model.cache_clear()
+            self.assertIs(indexer.embedding_model(), fake_model)
+            path.assert_called_once_with("C:/Temp/codex_iis_database/e5-base")
+        indexer.embedding_model.cache_clear()
+
+    def test_two_sources_stay_separate_and_password_is_not_returned(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from app.connectors import sources
+        from app.rag.retriever import source_schema_name, source_url
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(sources, "_PATH", Path(directory) / "sources.json"), patch("app.api.read_schema"), patch("app.api.index_source", return_value={"count": 1}) as index_source:
+            client = TestClient(app)
+            payload = {"title": "First", "host": "localhost", "port": 5432, "database": "first", "username": "reader", "password": "secret", "schema": "first_schema"}
+            first = client.post("/sources", json=payload)
+            self.assertEqual(first.status_code, 200)
+            self.assertNotIn("secret", first.text)
+            payload.update(title="Second", database="second", schema="second_schema")
+            second = client.post("/sources", json=payload)
+            self.assertEqual(second.status_code, 200)
+            first_id, second_id = first.json()["id"], second.json()["id"]
+            self.assertNotEqual(first_id, second_id)
+            self.assertEqual(source_url(first_id).database, "first")
+            self.assertEqual(source_url(second_id).database, "second")
+            self.assertEqual(source_schema_name(first_id), "first_schema")
+            self.assertEqual(source_schema_name(second_id), "second_schema")
+            self.assertNotIn("secret", client.get("/sources").text)
+            self.assertEqual(index_source.call_count, 2)
+
+    def test_edit_and_delete_source(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from app.connectors import sources
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(sources, "_PATH", Path(directory) / "sources.json"), patch("app.api.read_schema"), patch("app.api.index_source", return_value={"count": 1}), patch("app.api.delete_index") as delete_index:
+            client = TestClient(app)
+            payload = {"title": "First", "host": "localhost", "port": 5432, "database": "db", "username": "reader", "password": "secret", "schema": "public"}
+            source_id = client.post("/sources", json=payload).json()["id"]
+            details = client.get(f"/sources/{source_id}")
+            self.assertNotIn("secret", details.text)
+            payload.update(title="Edited", password=None)
+            response = client.put(f"/sources/{source_id}", json=payload)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(sources.get_source(source_id)["password"], "secret")
+            self.assertEqual(sources.get_source(source_id)["title"], "Edited")
+            self.assertEqual(client.delete(f"/sources/{source_id}").status_code, 200)
+            delete_index.assert_called_once_with(source_id)
+            self.assertEqual(client.get(f"/sources/{source_id}").status_code, 404)
+
+    def test_source_remains_saved_when_index_fails(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from fastapi import HTTPException
+        from app.connectors import sources
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(sources, "_PATH", Path(directory) / "sources.json"), patch("app.api.read_schema"), patch("app.api.index_source", side_effect=HTTPException(status_code=503, detail="Index unavailable")):
+            client = TestClient(app)
+            payload = {"title": "First", "host": "localhost", "port": 5432, "database": "db", "username": "reader", "password": "secret", "schema": "public"}
+            response = client.post("/sources", json=payload)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["index_error"], "Index unavailable")
+            self.assertEqual(sources.get_source(response.json()["id"])["database"], "db")
+
+    def test_chat_history_is_scoped_to_source(self) -> None:
+        from app.api import _SESSIONS
+        from app.contracts.chat import ChatResponse
+
+        _SESSIONS.clear()
+        with patch("app.api.answer_question", return_value=ChatResponse(answer="ok", sql="SELECT 1")) as answer:
+            client = TestClient(app)
+            client.post("/chat", json={"question": "First", "source_id": "one", "session_id": "same"})
+            client.post("/chat", json={"question": "Second", "source_id": "two", "session_id": "same"})
+            self.assertEqual(answer.call_args.kwargs["history"], [])
+            client.post("/chat", json={"question": "Third", "source_id": "one", "session_id": "same"})
+            self.assertEqual(len(answer.call_args.kwargs["history"]), 2)
+        _SESSIONS.clear()
+
+
 if __name__ == "__main__":
     unittest.main()

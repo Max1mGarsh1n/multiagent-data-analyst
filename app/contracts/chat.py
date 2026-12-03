@@ -8,6 +8,8 @@ from app.contracts.analysis import AnalysisResult
 class SourceInfo(BaseModel):
     id: str = Field(min_length=1)
     title: str
+    index_count: int | None = None
+    index_error: str | None = None
 
 
 class QueryResult(BaseModel):

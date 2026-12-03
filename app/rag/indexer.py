@@ -3,28 +3,23 @@ import json
 import os
 from functools import lru_cache
 from pathlib import Path
+from collections.abc import Iterable
+from typing import TYPE_CHECKING
 
 from sqlalchemy import URL, create_engine, text
 from sqlalchemy.exc import ProgrammingError
 
 from app.contracts.schema import TableDoc
 
+if TYPE_CHECKING:
+    from sentence_transformers import SentenceTransformer
+
 
 MODEL_NAME = "intfloat/multilingual-e5-base"
 MODEL_REVISION = "d13f1b27baf31030b7fd040960d60d909913633f"
 MODEL_SHA256 = "a18a44fad1d0b46ded15928144138cff1135d5cc8233bdd90be5f18822de09a7"
-INDEX_REVISION = MODEL_REVISION + ":schema-descriptions-v1"
+INDEX_REVISION = MODEL_REVISION + ":schema-descriptions-v2"
 DIMENSIONS = 768
-DESCRIPTIONS = {
-    "aircrafts_data": "Самолёты и модели воздушных судов, коды моделей и дальность полёта.",
-    "airports_data": "Аэропорты, коды, названия, города, координаты и часовые пояса.",
-    "boarding_passes": "Посадочные талоны пассажиров, места и посадка на конкретный рейс.",
-    "bookings": "Бронирования, заказы билетов, дата и общая стоимость брони.",
-    "flights": "Рейсы и перелёты, номера, даты вылета и прилёта, аэропорты отправления и назначения, статус отменён задержан прибыл.",
-    "seats": "Места в самолётах и классы обслуживания эконом бизнес комфорт.",
-    "ticket_flights": "Перелёты по билетам, связь билета с рейсом, тариф и стоимость.",
-    "tickets": "Билеты пассажиров, номер билета, пассажир и связь с бронированием.",
-}
 
 
 class IndexError(RuntimeError):
@@ -32,9 +27,9 @@ class IndexError(RuntimeError):
 
 
 @lru_cache(maxsize=1)
-def embedding_model():
+def embedding_model() -> "SentenceTransformer":
     from sentence_transformers import SentenceTransformer
-    path = Path(os.environ.get("RAG_MODEL_PATH", "C:/Temp/codex_iis_database/e5-base"))
+    path = Path(os.environ.get("RAG_MODEL_PATH", "").strip() or "C:/Temp/codex_iis_database/e5-base")
     try:
         with (path / "model.safetensors").open("rb") as weights:
             digest = hashlib.file_digest(weights, "sha256").hexdigest()
@@ -55,12 +50,11 @@ def source_fingerprint(url: URL, schema: str) -> str:
 
 
 def document(table: TableDoc) -> str:
-    description = DESCRIPTIONS.get(table.name, "") if table.schema_name == "bookings" else ""
     columns = "; ".join(f"{c.name}: {c.description} ({c.type})" for c in table.columns)
-    return f"Таблица {table.schema_name}.{table.name}. {description} {table.description}. Колонки: {columns}"
+    return f"Таблица {table.schema_name}.{table.name}. {table.description}. Колонки: {columns}"
 
 
-def vector_literal(values) -> str:
+def vector_literal(values: Iterable[float]) -> str:
     return "[" + ",".join(str(float(value)) for value in values) + "]"
 
 
@@ -78,6 +72,17 @@ def index_catalog(source_id: str, tables: list[TableDoc], fingerprint: str) -> i
             for table, value, vector in zip(tables, texts, vectors, strict=True):
                 connection.execute(text("INSERT INTO public.schema_search_docs (source_id, source_fingerprint, model_revision, schema_name, table_name, document, table_json, embedding) VALUES (:source, :fingerprint, :revision, :schema, :name, :document, CAST(:data AS jsonb), CAST(:embedding AS vector))"), {"source": source_id, "fingerprint": fingerprint, "revision": INDEX_REVISION, "schema": table.schema_name, "name": table.name, "document": value, "data": table.model_dump_json(), "embedding": vector_literal(vector)})
         return len(tables)
+    finally:
+        engine.dispose()
+
+
+def delete_index(source_id: str) -> None:
+    engine = create_engine(analyst_url(), connect_args={"connect_timeout": 5}, hide_parameters=True)
+    try:
+        with engine.begin() as connection:
+            exists = connection.execute(text("SELECT to_regclass('public.schema_search_docs') IS NOT NULL")).scalar_one()
+            if exists:
+                connection.execute(text("DELETE FROM public.schema_search_docs WHERE source_id = :source"), {"source": source_id})
     finally:
         engine.dispose()
 

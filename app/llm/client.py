@@ -36,7 +36,7 @@ class LLMSettings:
 class LocalLLMClient:
     """Thin OpenAI-compatible client tuned for local inference servers (Ollama, llama.cpp, LM Studio)."""
 
-    def __init__(self, settings: LLMSettings | None = None, client: OpenAI | None = None):
+    def __init__(self, settings: LLMSettings | None = None, client: OpenAI | None = None) -> None:
         self.settings = settings or LLMSettings.from_env()
         self._client = client or OpenAI(
             base_url=self.settings.base_url,

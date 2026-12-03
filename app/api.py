@@ -10,14 +10,17 @@ except ImportError:  # pragma: no cover
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy import URL
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.agents.sql_agent import answer_question
-from app.connectors.postgres import CatalogError
+from app.connectors.postgres import CatalogError, read_schema
+from app.connectors.sources import create_source, delete_source, get_source, list_sources as configured_sources, update_source
 from app.contracts.chat import ChatResponse, SourceInfo
 from app.contracts.schema import TableDoc
 from app.llm.client import LLMSettings
-from app.rag.indexer import IndexError as RagIndexError
-from app.rag.retriever import get_catalog
+from app.rag.indexer import IndexError as RagIndexError, delete_index, index_catalog, source_fingerprint
+from app.rag.retriever import get_catalog, source_schema_name, source_url
 
 
 class ChatRequest(BaseModel):
@@ -26,10 +29,24 @@ class ChatRequest(BaseModel):
     session_id: str = Field(min_length=1)
 
 
+class SourceRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    host: str = Field(min_length=1, max_length=253)
+    port: int = Field(default=5432, ge=1, le=65535)
+    database: str = Field(min_length=1, max_length=200)
+    username: str = Field(min_length=1, max_length=200)
+    password: str = Field(default="", max_length=1000, repr=False)
+    schema_name: str = Field(default="public", alias="schema", min_length=1, max_length=200)
+
+
+class SourceUpdateRequest(SourceRequest):
+    password: str | None = Field(default=None, max_length=1000, repr=False)
+
+
 app = FastAPI(title="Multiagent Data Analyst API", version="0.1.0")
 
 _MAX_SESSION_MESSAGES = 12
-_SESSIONS: dict[str, deque[dict[str, str]]] = defaultdict(lambda: deque(maxlen=_MAX_SESSION_MESSAGES))
+_SESSIONS: dict[tuple[str, str], deque[dict[str, str]]] = defaultdict(lambda: deque(maxlen=_MAX_SESSION_MESSAGES))
 _SESSION_LOCK = Lock()
 
 
@@ -45,7 +62,83 @@ def health() -> dict[str, str]:
 
 @app.get("/sources", response_model=list[SourceInfo])
 def list_sources() -> list[SourceInfo]:
-    return [SourceInfo(id="demo", title="PostgreSQL · demo")]
+    return configured_sources()
+
+
+@app.post("/sources", response_model=SourceInfo)
+def add_source(request: SourceRequest) -> SourceInfo:
+    try:
+        values = request.model_dump(by_alias=True)
+        url = URL.create("postgresql+psycopg", username=request.username.strip(), password=request.password, host=request.host.strip(), port=request.port, database=request.database.strip())
+        read_schema(url, request.schema_name.strip(), include_profiles=False)
+        source = create_source(**values)
+    except (ValueError, CatalogError) as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
+    return _index_after_save(source)
+
+
+def _index_after_save(source: SourceInfo) -> SourceInfo:
+    try:
+        source.index_count = index_source(source.id)["count"]
+    except HTTPException as error:
+        source.index_error = str(error.detail)
+    return source
+
+
+@app.get("/sources/{source_id}")
+def source_details(source_id: str) -> dict[str, str | int]:
+    try:
+        source = get_source(source_id)
+        return {key: value for key, value in source.items() if key != "password"}
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from None
+
+
+@app.put("/sources/{source_id}", response_model=SourceInfo)
+def edit_source(source_id: str, request: SourceUpdateRequest) -> SourceInfo:
+    try:
+        old = get_source(source_id)
+        values = request.model_dump(by_alias=True)
+        values["password"] = old["password"] if request.password is None else request.password
+        url = URL.create("postgresql+psycopg", username=request.username.strip(), password=values["password"], host=request.host.strip(), port=request.port, database=request.database.strip())
+        read_schema(url, request.schema_name.strip(), include_profiles=False)
+        source = update_source(source_id, **values)
+    except (ValueError, CatalogError) as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
+    with _SESSION_LOCK:
+        for key in [key for key in _SESSIONS if key[1] == source_id]:
+            del _SESSIONS[key]
+    return _index_after_save(source)
+
+
+@app.delete("/sources/{source_id}")
+def remove_source(source_id: str) -> dict[str, str]:
+    try:
+        get_source(source_id)
+        delete_index(source_id)
+        delete_source(source_id)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
+    except SQLAlchemyError:
+        raise HTTPException(status_code=503, detail="Не удалось удалить индекс: служебная база недоступна.") from None
+    with _SESSION_LOCK:
+        for key in [key for key in _SESSIONS if key[1] == source_id]:
+            del _SESSIONS[key]
+    return {"status": "deleted"}
+
+
+@app.post("/sources/{source_id}/index")
+def index_source(source_id: str) -> dict[str, int]:
+    try:
+        tables = get_catalog(source_id, include_profiles=False)
+        count = index_catalog(source_id, tables, source_fingerprint(source_url(source_id), source_schema_name(source_id)))
+        return {"count": count}
+    except (ValueError, CatalogError) as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
+    except RagIndexError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from None
+    except SQLAlchemyError:
+        raise HTTPException(status_code=503, detail="Служебная база индекса недоступна. Проверь PostgreSQL с pgvector.") from None
 
 
 @app.get("/sources/{source_id}/catalog", response_model=list[TableDoc])
@@ -63,7 +156,7 @@ def chat(request: ChatRequest) -> ChatResponse:
         raise HTTPException(status_code=400, detail="Вопрос должен быть непустой строкой.")
 
     with _SESSION_LOCK:
-        history = list(_SESSIONS[request.session_id])
+        history = list(_SESSIONS[(request.session_id, request.source_id)])
 
     try:
         response = answer_question(question, request.source_id, history=history)
@@ -73,7 +166,7 @@ def chat(request: ChatRequest) -> ChatResponse:
         raise HTTPException(status_code=503, detail=str(error)) from None
 
     with _SESSION_LOCK:
-        session_history = _SESSIONS[request.session_id]
+        session_history = _SESSIONS[(request.session_id, request.source_id)]
         session_history.append({"role": "user", "content": f"Предыдущий вопрос: {question}"})
         if response.sql:
             session_history.append({"role": "assistant", "content": f"Использованный SQL:\n{response.sql}"})

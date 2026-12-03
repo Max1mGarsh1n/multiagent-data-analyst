@@ -15,6 +15,7 @@ __pycache__/
 .env
 .env.*
 !.env.example
+.sources.local.json*
 
 # Editor settings and logs
 .idea/

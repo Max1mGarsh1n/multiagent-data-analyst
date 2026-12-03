@@ -34,7 +34,7 @@ SQL_SYSTEM_PROMPT = """Ты — эксперт по PostgreSQL и Text-to-SQL.
 
 Жёсткие правила:
 1. Используй ТОЛЬКО таблицы, колонки, значения примеров и JOIN-пути из переданной схемы.
-2. Всегда указывай квалифицированные имена таблиц со схемой (например, "bookings"."flights").
+2. Всегда указывай квалифицированные имена таблиц со схемой из переданного каталога.
 3. Разрешены только SELECT или WITH ... SELECT. Никаких INSERT/UPDATE/DELETE/DROP/ALTER/CREATE.
 4. Для строковых категориальных значений используй точные значения из примеров схемы.
 5. Если таблицы или колонки для ответа в схеме нет, верни {"can_answer": false, "sql": "", "reason": "объяснение на русском"}."""
@@ -117,8 +117,8 @@ def answer_question(
     schema_prompt = schema_ctx.to_prompt()
 
     client = llm_client or LocalLLMClient()
-    db_url = source_url()
-    schema_name = source_schema_name()
+    db_url = source_url(source_id)
+    schema_name = source_schema_name(source_id)
 
     messages: list[dict[str, str]] = [
         {"role": "system", "content": SQL_SYSTEM_PROMPT},

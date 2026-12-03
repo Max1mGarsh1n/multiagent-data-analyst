@@ -41,7 +41,7 @@ def main() -> int:
             count = index_catalog(
                 args.source,
                 get_catalog(args.source, include_views=args.include_views, include_profiles=False),
-                source_fingerprint(source_url(), source_schema_name()),
+                source_fingerprint(source_url(args.source), source_schema_name(args.source)),
             )
             print(f"Проиндексировано объектов: {count}")
             return 0
