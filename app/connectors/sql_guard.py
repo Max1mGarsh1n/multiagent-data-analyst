@@ -1,3 +1,5 @@
+# Проверяет SQL-запрос перед выполнением и ограничивает разрешённые операции.
+
 import re
 
 try:
@@ -8,6 +10,7 @@ except ImportError:  # pragma: no cover - fallback when sqlglot is not installed
     exp = None
 
 
+# Сообщает, что SQL не прошёл проверку допустимости.
 class UnsafeSQLError(ValueError):
     """Raised when generated SQL fails read-only safety validation."""
 
@@ -38,6 +41,7 @@ FORBIDDEN_KEYWORD_RE = re.compile(
 )
 
 
+# Убирает комментарии и строки для запасной проверки SQL.
 def _strip_comments_and_strings(sql: str) -> str:
     """Remove SQL comments and single-quoted string literals for fallback keyword scanning."""
     no_block_comments = re.sub(r"/\*.*?\*/", " ", sql, flags=re.DOTALL)
@@ -45,6 +49,7 @@ def _strip_comments_and_strings(sql: str) -> str:
     return re.sub(r"'(?:''|[^'])*'", "''", no_line_comments)
 
 
+# Проверяет, что запрос соответствует ограничениям на чтение.
 def validate_readonly_sql(sql: str) -> str:
     """Ensure SQL is a single PostgreSQL read-only SELECT/WITH query without dangerous side effects."""
     if not isinstance(sql, str) or not sql.strip():

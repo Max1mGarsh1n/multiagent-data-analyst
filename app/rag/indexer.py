@@ -1,3 +1,5 @@
+# Создаёт и хранит векторный индекс описаний таблиц и выполняет поиск по нему.
+
 import hashlib
 import json
 from functools import lru_cache
@@ -22,10 +24,12 @@ INDEX_REVISION = MODEL_REVISION + ":schema-descriptions-v2"
 DIMENSIONS = 768
 
 
+# Сообщает о недоступном или устаревшем индексе схемы.
 class IndexError(RuntimeError):
     """The semantic index is unavailable or stale."""
 
 
+# Проверяет и загружает локальную модель эмбеддингов.
 @lru_cache(maxsize=1)
 def embedding_model() -> "SentenceTransformer":
     from sentence_transformers import SentenceTransformer
@@ -40,24 +44,29 @@ def embedding_model() -> "SentenceTransformer":
     return SentenceTransformer(str(path), device="cpu", local_files_only=True)
 
 
+# Формирует адрес служебной базы с векторным индексом.
 def analyst_url() -> URL:
     return URL.create("postgresql+psycopg", username=Settings.text("POSTGRES_USER"), password=Settings.text("POSTGRES_PASSWORD", allow_empty=True), host=Settings.text("POSTGRES_HOST"), port=Settings.integer("POSTGRES_PORT"), database=Settings.text("ANALYST_DATABASE"))
 
 
+# Вычисляет идентификатор параметров источника и его схемы.
 def source_fingerprint(url: URL, schema: str) -> str:
     identity = json.dumps([url.drivername, url.host, url.port, url.database, url.username, schema], ensure_ascii=False)
     return hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
 
+# Создаёт текстовое описание одной таблицы для индексации.
 def document(table: TableDoc) -> str:
     columns = "; ".join(f"{c.name}: {c.description} ({c.type})" for c in table.columns)
     return f"Таблица {table.schema_name}.{table.name}. {table.description}. Колонки: {columns}"
 
 
+# Преобразует вектор в строковый формат PostgreSQL.
 def vector_literal(values: Iterable[float]) -> str:
     return "[" + ",".join(str(float(value)) for value in values) + "]"
 
 
+# Создаёт эмбеддинги описаний таблиц и сохраняет индекс источника.
 def index_catalog(source_id: str, tables: list[TableDoc], fingerprint: str) -> int:
     if not tables:
         raise IndexError("Каталог пуст: индекс не обновлён.")
@@ -76,6 +85,7 @@ def index_catalog(source_id: str, tables: list[TableDoc], fingerprint: str) -> i
         engine.dispose()
 
 
+# Удаляет из служебной базы индекс выбранного источника.
 def delete_index(source_id: str) -> None:
     engine = create_engine(analyst_url(), connect_args={"connect_timeout": Settings.integer("DATABASE_CONNECT_TIMEOUT_SECONDS")}, hide_parameters=True)
     try:
@@ -87,6 +97,7 @@ def delete_index(source_id: str) -> None:
         engine.dispose()
 
 
+# Ищет ближайшие описания таблиц по вектору вопроса.
 def search_catalog(source_id: str, question: str, fingerprint: str, top_k: int, *, include_views: bool = False) -> tuple[list[TableDoc], list[TableDoc]]:
     engine = create_engine(analyst_url(), connect_args={"connect_timeout": Settings.integer("DATABASE_CONNECT_TIMEOUT_SECONDS")}, hide_parameters=True)
     try:

@@ -1,3 +1,5 @@
+# Читает метаданные PostgreSQL и собирает выборочную статистику таблиц.
+
 from collections import Counter
 from datetime import date, datetime, time
 from decimal import Decimal, InvalidOperation
@@ -53,10 +55,12 @@ CONSTRAINTS_SQL = text("""
 """)
 
 
+# Сообщает об ошибке чтения каталога PostgreSQL.
 class CatalogError(RuntimeError):
     """A database catalog could not be read."""
 
 
+# Определяет минимум и максимум поддерживаемых значений выборки.
 def sample_bounds(values: list[str], base_type: str) -> tuple[str | None, str | None]:
     """Compare supported scalar values using their native ordering."""
     converters = {"date": date.fromisoformat, "timestamp": datetime.fromisoformat, "timestamptz": datetime.fromisoformat, "time": time.fromisoformat}
@@ -72,6 +76,7 @@ def sample_bounds(values: list[str], base_type: str) -> tuple[str | None, str | 
         return None, None
 
 
+# Собирает ограниченную выборочную статистику таблиц.
 def profile_tables(connection: Connection, tables: dict[int, TableDoc], base_types: dict[tuple[int, str], str]) -> None:
     """Bound sample size, each statement, and the total profiling time."""
     deadline = monotonic() + Settings.integer("PROFILE_TOTAL_TIMEOUT_SECONDS")
@@ -106,6 +111,7 @@ def profile_tables(connection: Connection, tables: dict[int, TableDoc], base_typ
             table.profile = TableProfile(status="error", row_limit=row_limit, message="Статистика недоступна: таймаут, изменение таблицы или недостаточно прав.")
 
 
+# Читает доступные таблицы, колонки и ограничения выбранной схемы PostgreSQL.
 def read_schema(database_url: str | URL, schema_name: str, *, include_views: bool = False, include_profiles: bool = True) -> list[TableDoc]:
     """Read accessible relations in one read-only, repeatable-read transaction."""
     if not schema_name.strip():

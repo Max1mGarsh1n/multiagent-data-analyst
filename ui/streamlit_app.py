@@ -1,3 +1,5 @@
+# Строит интерфейс чата, подключений, каталога и результатов анализа.
+
 import sys
 from pathlib import Path
 from uuid import uuid4
@@ -14,6 +16,7 @@ from ui.backend import BackendClient, BackendError
 from ui.clients import HttpBackend, TestBackend
 
 
+# Показывает текст, график, SQL и строки результата.
 def render_response(response: ChatResponse, chart_key: str) -> None:
     st.write(response.answer)
     analysis = response.analysis
@@ -49,6 +52,7 @@ def render_response(response: ChatResponse, chart_key: str) -> None:
             st.warning("Показана часть результата. Ответ сервера ограничен по числу строк.")
 
 
+# Отображает историю чата и отправляет новый вопрос.
 def render_chat(client: BackendClient, session: dict) -> None:
     if st.button("Очистить диалог"):
         session["messages"].clear()
@@ -78,6 +82,7 @@ def render_chat(client: BackendClient, session: dict) -> None:
                 st.error(str(error))
 
 
+# Показывает схему и выборочный профиль выбранной таблицы.
 def render_catalog(client: BackendClient, session: dict) -> None:
     if st.button("Обновить каталог"):
         session.pop("catalog", None)
@@ -137,6 +142,7 @@ def render_catalog(client: BackendClient, session: dict) -> None:
                     st.info("В выборке нет значений, отличных от NULL.")
 
 
+# Запускает основной сценарий этого модуля.
 def main() -> None:
     st.set_page_config(page_title="Анализ данных", page_icon="💬", layout="wide")
     st.title("Анализ данных")

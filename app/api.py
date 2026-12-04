@@ -1,3 +1,5 @@
+# Предоставляет HTTP API для чата, источников данных, каталога и индексации.
+
 from collections import defaultdict, deque
 from threading import Lock
 
@@ -17,12 +19,14 @@ from app.rag.indexer import IndexError as RagIndexError, delete_index, index_cat
 from app.rag.retriever import get_catalog, source_schema_name, source_url
 
 
+# Описывает вопрос пользователя, источник и сессию чата.
 class ChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=Settings.integer("CHAT_QUESTION_MAX_LENGTH"))
     source_id: str = Field(min_length=1)
     session_id: str = Field(min_length=1)
 
 
+# Проверяет параметры подключения к источнику PostgreSQL.
 class SourceRequest(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     host: str = Field(min_length=1, max_length=253)
@@ -33,6 +37,7 @@ class SourceRequest(BaseModel):
     schema_name: str = Field(default_factory=lambda: Settings.text("SOURCE_FORM_SCHEMA"), alias="schema", min_length=1, max_length=200)
 
 
+# Допускает сохранение прежнего пароля при изменении подключения.
 class SourceUpdateRequest(SourceRequest):
     password: str | None = Field(default=None, max_length=1000, repr=False)
 
@@ -43,6 +48,7 @@ _SESSIONS: dict[tuple[str, str], deque[dict[str, str]]] = defaultdict(lambda: de
 _SESSION_LOCK = Lock()
 
 
+# Возвращает состояние API и выбранные настройки языковой модели.
 @app.get("/health")
 def health() -> dict[str, str]:
     settings = LLMSettings.from_env()
@@ -53,11 +59,13 @@ def health() -> dict[str, str]:
     }
 
 
+# Возвращает доступные источники данных.
 @app.get("/sources", response_model=list[SourceInfo])
 def list_sources() -> list[SourceInfo]:
     return configured_sources()
 
 
+# Проверяет и сохраняет подключение, затем запускает индексацию.
 @app.post("/sources", response_model=SourceInfo)
 def add_source(request: SourceRequest) -> SourceInfo:
     try:
@@ -70,6 +78,7 @@ def add_source(request: SourceRequest) -> SourceInfo:
     return _index_after_save(source)
 
 
+# Запускает индексацию и сохраняет сообщение об ошибке в результате.
 def _index_after_save(source: SourceInfo) -> SourceInfo:
     try:
         source.index_count = index_source(source.id)["count"]
@@ -78,6 +87,7 @@ def _index_after_save(source: SourceInfo) -> SourceInfo:
     return source
 
 
+# Возвращает параметры подключения без пароля.
 @app.get("/sources/{source_id}")
 def source_details(source_id: str) -> dict[str, str | int]:
     try:
@@ -87,6 +97,7 @@ def source_details(source_id: str) -> dict[str, str | int]:
         raise HTTPException(status_code=404, detail=str(error)) from None
 
 
+# Обновляет подключение, очищает историю и перестраивает индекс.
 @app.put("/sources/{source_id}", response_model=SourceInfo)
 def edit_source(source_id: str, request: SourceUpdateRequest) -> SourceInfo:
     try:
@@ -104,6 +115,7 @@ def edit_source(source_id: str, request: SourceUpdateRequest) -> SourceInfo:
     return _index_after_save(source)
 
 
+# Удаляет подключение, его индекс и связанные сессии.
 @app.delete("/sources/{source_id}")
 def remove_source(source_id: str) -> dict[str, str]:
     try:
@@ -120,6 +132,7 @@ def remove_source(source_id: str) -> dict[str, str]:
     return {"status": "deleted"}
 
 
+# Читает каталог источника и строит его векторный индекс.
 @app.post("/sources/{source_id}/index")
 def index_source(source_id: str) -> dict[str, int]:
     try:
@@ -134,6 +147,7 @@ def index_source(source_id: str) -> dict[str, int]:
         raise HTTPException(status_code=503, detail="Служебная база индекса недоступна. Проверь PostgreSQL с pgvector.") from None
 
 
+# Возвращает каталог таблиц выбранного источника.
 @app.get("/sources/{source_id}/catalog", response_model=list[TableDoc])
 def catalog(source_id: str) -> list[TableDoc]:
     try:
@@ -142,6 +156,7 @@ def catalog(source_id: str) -> list[TableDoc]:
         raise HTTPException(status_code=400, detail=str(error)) from None
 
 
+# Обрабатывает вопрос и возвращает результат чата.
 @app.post("/chat", response_model=ChatResponse)
 def chat(request: ChatRequest) -> ChatResponse:
     question = request.question.strip()

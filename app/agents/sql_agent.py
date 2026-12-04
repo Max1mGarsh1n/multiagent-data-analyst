@@ -1,3 +1,5 @@
+# Организует поиск схемы, генерацию и выполнение SQL и подготовку ответа.
+
 import json
 from typing import Callable, Sequence
 
@@ -15,6 +17,7 @@ AnalyzerFn = Callable[[str, QueryResult], AnalysisResult]
 
 
 
+# Описывает решение модели о возможности ответа и сгенерированный SQL.
 class SQLPlan(BaseModel):
     can_answer: bool = True
     sql: str = Field(default="")
@@ -47,6 +50,7 @@ ANSWER_SYSTEM_PROMPT = """Ты — аналитик данных. Отвечай
 4. Если передано предупреждение context_warning (или preview_row_count < row_count, или truncated=true), явно укажи, сколько строк показано в превью и что итоги ограничены доступной выборкой."""
 
 
+# Ограничивает историю диалога перед передачей модели.
 def _format_history(history: Sequence[dict[str, str]] | None) -> list[dict[str, str]]:
     if not history:
         return []
@@ -54,6 +58,7 @@ def _format_history(history: Sequence[dict[str, str]] | None) -> list[dict[str, 
     return [dict(item) for item in history[-Settings.integer("CHAT_HISTORY_CONTEXT_MESSAGES"):]]
 
 
+# Формирует простой ответ при недоступности анализа.
 def _fallback_answer(result: QueryResult) -> str:
     if result.row_count == 0:
         return "Запрос выполнен. Строк по выбранным условиям не найдено."
@@ -61,6 +66,7 @@ def _fallback_answer(result: QueryResult) -> str:
     return f"Запрос выполнен, получено строк: {result.row_count}{suffix}."
 
 
+# Временно формирует текстовый ответ по предварительному просмотру результата.
 def _summarize_temporarily(question: str, result: QueryResult, client: LocalLLMClient) -> str:
     """Temporary LLM summary fallback until the dedicated analytics module is plugged in."""
     preview_rows = result.rows[:Settings.integer("SQL_SUMMARY_PREVIEW_ROWS")]
@@ -98,6 +104,7 @@ def _summarize_temporarily(question: str, result: QueryResult, client: LocalLLMC
     return answer_text or _fallback_answer(result)
 
 
+# Вызывает поиск схемы, генерацию и выполнение SQL и подготовку ответа.
 def answer_question(
     question: str,
     source_id: str,

@@ -1,3 +1,5 @@
+# Выбирает подходящие таблицы и связи и готовит контекст схемы для SQL-агента.
+
 import os
 from collections import deque
 
@@ -9,6 +11,7 @@ from app.config import Settings
 from app.contracts.schema import SchemaContext, TableDoc, qualified_name, quote_identifier
 
 
+# Формирует адрес подключения к выбранному источнику.
 def source_url(source_id: str = "demo") -> URL:
     """Resolve the demo connection from process environment variables."""
     if source_id != "demo":
@@ -33,6 +36,7 @@ def source_url(source_id: str = "demo") -> URL:
         raise ValueError("Некорректное подключение. Проверь SOURCE_DATABASE_URL или POSTGRES_PORT.") from None
 
 
+# Возвращает имя схемы выбранного источника.
 def source_schema_name(source_id: str = "demo") -> str:
     """Resolve the target PostgreSQL schema name from environment variables."""
     if source_id != "demo":
@@ -41,6 +45,7 @@ def source_schema_name(source_id: str = "demo") -> str:
     return Settings.text("SOURCE_SCHEMA").strip()
 
 
+# Определяет число результатов поиска по аргументу или настройке.
 def resolve_top_k(top_k: int | None = None, *, default: int | None = None) -> int:
     """Resolve top_k from explicit value, RAG_TOP_K env var, or default."""
     if top_k is not None:
@@ -54,11 +59,13 @@ def resolve_top_k(top_k: int | None = None, *, default: int | None = None) -> in
     return default if default is not None else Settings.integer("RAG_TOP_K")
 
 
+# Читает каталог выбранного источника.
 def get_catalog(source_id: str, *, include_views: bool = False, include_profiles: bool = True) -> list[TableDoc]:
     """Return the catalog of the configured demo source."""
     return read_schema(source_url(source_id), source_schema_name(source_id), include_views=include_views, include_profiles=include_profiles)
 
 
+# Выбирает таблицы по вопросу и добавляет связи для соединений.
 def retrieve_schema(question: str, source_id: str, top_k: int | None = None, *, include_views: bool = False, include_profiles: bool = True) -> SchemaContext:
     """Find top-k tables and add intermediate tables on foreign-key paths."""
     if not isinstance(question, str) or not question.strip():

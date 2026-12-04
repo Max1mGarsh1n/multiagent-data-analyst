@@ -1,3 +1,5 @@
+# Обращается к совместимому с OpenAI API серверу языковой модели.
+
 from dataclasses import dataclass
 from typing import TypeVar
 
@@ -10,10 +12,12 @@ from app.config import Settings
 T = TypeVar("T", bound=BaseModel)
 
 
+# Сообщает об ошибке обращения к языковой модели.
 class LLMError(RuntimeError):
     """Raised when the local LLM endpoint fails or returns invalid output."""
 
 
+# Хранит настройки подключения к серверу языковой модели.
 @dataclass(frozen=True)
 class LLMSettings:
     base_url: str
@@ -22,6 +26,7 @@ class LLMSettings:
     timeout: float
     max_tokens: int
 
+    # Создаёт настройки языковой модели из конфигурации приложения.
     @classmethod
     def from_env(cls) -> "LLMSettings":
         return cls(
@@ -33,9 +38,11 @@ class LLMSettings:
         )
 
 
+# Отправляет сообщения совместимому серверу языковой модели.
 class LocalLLMClient:
     """Thin OpenAI-compatible client tuned for local inference servers (Ollama, llama.cpp, LM Studio)."""
 
+    # Настраивает клиент и параметры обращения к модели.
     def __init__(self, settings: LLMSettings | None = None, client: OpenAI | None = None) -> None:
         self.settings = settings or LLMSettings.from_env()
         self._client = client or OpenAI(
@@ -44,6 +51,7 @@ class LocalLLMClient:
             timeout=self.settings.timeout,
         )
 
+    # Запрашивает у модели текстовый ответ.
     def chat_text(
         self,
         messages: list[dict[str, str]],
@@ -66,6 +74,7 @@ class LocalLLMClient:
         content = response.choices[0].message.content if response.choices else ""
         return strip_thinking(content or "")
 
+    # Запрашивает JSON и проверяет его по заданной модели данных.
     def chat_json(
         self,
         messages: list[dict[str, str]],
