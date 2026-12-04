@@ -10,9 +10,9 @@ from app.contracts.chat import ChatResponse, QueryResult
 
 
 class AnalystTests(unittest.TestCase):
-    def analyze_result(self, result: QueryResult) -> AnalysisResult:
+    def analyze_result(self, result: QueryResult, question: str = "Что вернул запрос?") -> AnalysisResult:
         original = result.model_copy(deep=True)
-        analysis = analyze("Что вернул запрос?", result)
+        analysis = analyze(question, result)
         self.assertEqual(result, original)
 
         restored = AnalysisResult.model_validate_json(analysis.model_dump_json())
@@ -61,6 +61,122 @@ class AnalystTests(unittest.TestCase):
 
         self.assertEqual(analysis.chart_type, "line")
         self.assertEqual(list(from_json(analysis.plotly_json).data[0].y), [2, 4])
+
+    def test_month_charts_sort_sql_dates_and_timestamps_preserving_the_calendar_month(self) -> None:
+        rows = [["2024-03-01T00:00:00+00:00", 30], ["2024-01-01", 10], ["2024-02-01T00:00:00+03:00", 25]]
+        for column, question, expected in (
+            ("month", "Покажи динамику продаж по месяцам", "line"),
+            ("месяц", "Построй столбчатый график динамики продаж по месяцам", "bar"),
+        ):
+            with self.subTest(column=column, question=question):
+                result = QueryResult(columns=[column, "sales"], rows=rows, dtypes=["str", "int"], row_count=3)
+
+                analysis = self.analyze_result(result, question)
+
+                self.assertEqual(analysis.chart_type, expected)
+                figure = from_json(analysis.plotly_json)
+                self.assertEqual(list(figure.data[0].x), ["2024-01-01", "2024-02-01", "2024-03-01"])
+                self.assertEqual(list(figure.data[0].y), [10, 25, 30])
+                self.assertEqual(figure.layout.xaxis.type, "date")
+                self.assertIn("2024-03-01", analysis.insights[0])
+
+    def test_year_charts_keep_numeric_years_and_honor_explicit_chart_choice(self) -> None:
+        for column, question, expected in (
+            ("year", "Сравни продажи за 2023 и 2024 годы", "line"),
+            ("год", "Построй столбчатую диаграмму продаж за 2023 и 2024 годы", "bar"),
+            ("year", "Построй линейный график продаж", "line"),
+        ):
+            with self.subTest(column=column, question=question):
+                result = QueryResult(
+                    columns=["sales", column], rows=[[15, 2024], [10, 2023]], dtypes=["int", "int"], row_count=2
+                )
+
+                analysis = self.analyze_result(result, question)
+
+                self.assertEqual(analysis.chart_type, expected)
+                figure = from_json(analysis.plotly_json)
+                self.assertEqual(list(figure.data[0].x), [2023, 2024])
+                self.assertEqual(list(figure.data[0].y), [10, 15])
+                self.assertEqual(list(figure.layout.xaxis.tickvals), [2023, 2024])
+                self.assertIn("15 («2024»)", analysis.insights[0])
+
+    def test_text_months_are_categories_only(self) -> None:
+        result = QueryResult(
+            columns=["месяц", "sales"], rows=[["Январь", 10], ["Февраль", 15]], row_count=2
+        )
+
+        categorical = self.analyze_result(result, "Сравни продажи по месяцам")
+        self.assertEqual(categorical.chart_type, "bar")
+        self.assertEqual(list(from_json(categorical.plotly_json).data[0].x), ["Январь", "Февраль"])
+
+        temporal = self.analyze_result(result, "Покажи динамику по месяцам")
+        self.assertEqual(temporal.chart_type, "table")
+        self.assertIn("нет временной оси", temporal.summary)
+
+    def test_time_requests_require_a_supported_axis(self) -> None:
+        for column, rows in (
+            ("department", [["A", 10], ["B", 15]]),
+            ("year_code", [[2023, 10], [2024, 15]]),
+            ("label", [["2024-01-01", 10], ["2024-02-01", 15]]),
+        ):
+            for question in (
+                "Покажи динамику продаж",
+                "Построй линейную диаграмму",
+                "Построй столбчатую диаграмму динамики продаж",
+            ):
+                with self.subTest(column=column, question=question):
+                    result = QueryResult(columns=[column, "sales"], rows=rows, row_count=2)
+
+                    analysis = self.analyze_result(result, question)
+
+                    self.assertEqual(analysis.chart_type, "table")
+                    self.assertIn("нет временной оси", analysis.summary)
+
+    def test_duplicate_periods_require_aggregation_even_if_one_metric_is_null(self) -> None:
+        for column, rows in (
+            ("month", [["2024-02-01", 10], ["2024-02-01T00:00:00+03:00", None], ["2024-03-01", 15]]),
+            ("year", [[2023, 10], [2023, None], [2024, 15]]),
+        ):
+            with self.subTest(column=column):
+                result = QueryResult(columns=[column, "sales"], rows=rows, row_count=3)
+
+                analysis = self.analyze_result(result, "Построй столбчатую диаграмму")
+
+                self.assertEqual(analysis.chart_type, "table")
+                self.assertIn("нужна агрегация", analysis.summary)
+
+    def test_invalid_period_rows_are_excluded_and_reported(self) -> None:
+        for column, rows in (
+            ("month", [["2024-01-01", 10], ["2024-02-01", 15], ["2024-03-15", 2], [None, 3], ["2024-04-01", None]]),
+            ("year", [[2023, 10], [2024, 15], [12, 2], ["2025", 3], [2026, None]]),
+        ):
+            with self.subTest(column=column):
+                result = QueryResult(columns=[column, "sales"], rows=rows, row_count=5, truncated=True)
+
+                analysis = self.analyze_result(result, "Покажи динамику продаж")
+
+                self.assertEqual(analysis.chart_type, "line")
+                self.assertEqual(list(from_json(analysis.plotly_json).data[0].y), [10, 15])
+                self.assertEqual(len(analysis.warnings), 2)
+                self.assertIn("усечён", analysis.warnings[0])
+                self.assertIn("NULL или некорректных значений — 3", analysis.warnings[1])
+
+    def test_period_line_requires_two_valid_points(self) -> None:
+        result = QueryResult(columns=["year", "sales"], rows=[[2024, 15], [2025, None]], row_count=2)
+
+        analysis = self.analyze_result(result, "Покажи динамику продаж")
+
+        self.assertEqual(analysis.chart_type, "table")
+        self.assertIn("две корректные точки", analysis.summary)
+        self.assertIn("NULL или некорректных значений — 1", analysis.warnings[0])
+
+    def test_conflicting_explicit_chart_requests_use_table(self) -> None:
+        result = QueryResult(columns=["year", "sales"], rows=[[2023, 10], [2024, 15]], row_count=2)
+
+        analysis = self.analyze_result(result, "Построй линейный график и столбчатую диаграмму")
+
+        self.assertEqual(analysis.chart_type, "table")
+        self.assertIn("два вида графика", analysis.summary)
 
     def test_line_sorts_timestamps_by_instant_and_clock_values_by_time(self) -> None:
         cases = (
