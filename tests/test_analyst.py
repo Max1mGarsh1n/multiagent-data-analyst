@@ -1,13 +1,114 @@
 import unittest
+from datetime import date, time
 from decimal import Decimal
 
 from plotly.io import from_json
 
 from app.agents.analyst import analyze
-from app.contracts.chat import QueryResult
+from app.contracts.analysis import AnalysisResult
+from app.contracts.chat import ChatResponse, QueryResult
 
 
 class AnalystTests(unittest.TestCase):
+    def analyze_result(self, result: QueryResult) -> AnalysisResult:
+        original = result.model_copy(deep=True)
+        analysis = analyze("Что вернул запрос?", result)
+        self.assertEqual(result, original)
+
+        restored = AnalysisResult.model_validate_json(analysis.model_dump_json())
+        self.assertEqual(restored, analysis)
+        if restored.chart_type in ("bar", "line"):
+            self.assertIsNotNone(restored.plotly_json)
+            trace, = from_json(restored.plotly_json).data
+            if restored.chart_type == "line":
+                self.assertEqual(trace.type, "scatter")
+                self.assertIn("lines", trace.mode.split("+"))
+            else:
+                self.assertEqual(trace.type, "bar")
+        else:
+            self.assertIsNone(restored.plotly_json)
+        return restored
+
+    def test_line_sorts_dates_and_preserves_pairs_with_reversed_columns(self) -> None:
+        result = QueryResult(
+            columns=["flight_count", "flightDate"],
+            rows=[[4, "2024-10-01"], [0, date(2024, 2, 29)], [-2, "2024-03-02"]],
+            dtypes=["int", "str"],
+            row_count=3,
+        )
+
+        analysis = self.analyze_result(result)
+
+        self.assertEqual(analysis.chart_type, "line")
+        figure = from_json(analysis.plotly_json)
+        self.assertEqual(list(figure.data[0].x), ["2024-02-29", "2024-03-02", "2024-10-01"])
+        self.assertEqual(list(figure.data[0].y), [0, -2, 4])
+        self.assertEqual(figure.layout.xaxis.type, "date")
+        self.assertEqual(figure.layout.xaxis.title.text, "flightDate")
+        self.assertEqual(figure.layout.yaxis.title.text, "flight_count")
+        self.assertIn("flight_count", figure.layout.title.text)
+        self.assertEqual(analysis.warnings, [])
+
+    def test_line_sorts_timestamps_by_instant_and_clock_values_by_time(self) -> None:
+        cases = (
+            ("event_timestamp", [["2024-05-05T09:00:00+02:00", 1], ["2024-05-05T08:30:00Z", 2]], [1, 2]),
+            ("время", [["12:00:30", 3], [time(6, 0), 4]], [4, 3]),
+        )
+        for name, rows, expected in cases:
+            with self.subTest(name=name):
+                result = QueryResult(columns=[name, "value"], rows=rows, row_count=len(rows))
+                analysis = self.analyze_result(result)
+                self.assertEqual(analysis.chart_type, "line")
+                self.assertEqual(list(from_json(analysis.plotly_json).data[0].y), expected)
+
+    def test_line_reports_invalid_rows_and_truncation(self) -> None:
+        rows = [
+            [None, 12], ["2024-02-30", 7], ["2024-03-03", None],
+            ["2024-03-04", "3"], ["2024-03-05", True], ["2024-03-06", float("inf")],
+            ["2024-03-07", Decimal("sNaN")], ["2024-03-08", 0],
+        ]
+        result = QueryResult(columns=["flight_date", "count"], rows=rows, row_count=len(rows), truncated=True)
+
+        analysis = self.analyze_result(result)
+
+        self.assertEqual(analysis.chart_type, "line")
+        trace = from_json(analysis.plotly_json).data[0]
+        self.assertEqual(list(trace.x), ["2024-03-08"])
+        self.assertEqual(list(trace.y), [0])
+        self.assertEqual(len(analysis.warnings), 2)
+        self.assertIn("усечён", analysis.warnings[0])
+        self.assertIn("NULL или некорректных значений — 7", analysis.warnings[1])
+
+    def test_temporal_roles_and_values_must_be_unambiguous(self) -> None:
+        cases = (
+            (["flight_date", "value"], [["Monday", 1]], [], "table"),
+            (["flight_date", "value"], [[20240505, 1]], [], "table"),
+            (["label", "value"], [["2024-05-05", 1]], ["date", "int"], "table"),
+            (["candidate", "value"], [["2024-05-05", 1]], [], "bar"),
+            (["flight_date", "flight_id"], [["2024-05-05", 1]], [], "table"),
+            (["date", "DATE"], [["2024-05-05", 1]], [], "table"),
+            (["date", "value"], [["2024-05-05", None]], [], "table"),
+            (["date", "value"], [["2024-05-05", 1], ["2024-05-05", 2]], [], "table"),
+            (["date", "value"], [["2024-05-05", 1], ["2024-05-05T00:00", None]], [], "table"),
+            (["time", "value"], [["09:00:00", 1], ["2024-05-05", 2]], [], "table"),
+            (["timestamp", "value"], [["2024-05-05T07:00Z", 1], ["2024-05-05T09:00+02:00", 2]], [], "table"),
+            (["timestamp", "value"], [["2024-05-05T07:00Z", 1], ["2024-05-05T09:00", 2]], [], "table"),
+        )
+        for columns, rows, dtypes, expected in cases:
+            with self.subTest(columns=columns, rows=rows):
+                result = QueryResult(columns=columns, rows=rows, dtypes=dtypes, row_count=len(rows))
+                self.assertEqual(self.analyze_result(result).chart_type, expected)
+
+    def test_legacy_chat_response_without_analysis(self) -> None:
+        response = ChatResponse.model_validate_json(
+            '{"answer":"Итого 0","sql":"SELECT 0","result":{"columns":["total"],"rows":[[0]],"row_count":1}}'
+        )
+
+        self.assertIsNone(response.analysis)
+        self.assertEqual(response.answer, "Итого 0")
+        self.assertEqual(response.sql, "SELECT 0")
+        self.assertEqual(response.result.rows, [[0]])
+
     def test_bar_for_flight_statuses_and_inventory_changes(self) -> None:
         cases = (
             (
@@ -22,9 +123,8 @@ class AnalystTests(unittest.TestCase):
         for columns, rows, dtypes, axes, categories, values in cases:
             with self.subTest(columns=columns):
                 result = QueryResult(columns=columns, rows=rows, dtypes=dtypes, row_count=len(rows))
-                original = result.model_copy(deep=True)
 
-                analysis = analyze("Как распределены значения?", result)
+                analysis = self.analyze_result(result)
 
                 self.assertEqual(analysis.chart_type, "bar")
                 figure = from_json(analysis.plotly_json)
@@ -35,7 +135,6 @@ class AnalystTests(unittest.TestCase):
                 self.assertEqual(figure.layout.yaxis.title.text, axes[1])
                 self.assertIn(axes[1], figure.layout.title.text)
                 self.assertEqual(analysis.warnings, [])
-                self.assertEqual(result, original)
 
     def test_bar_reports_excluded_rows_and_truncation(self) -> None:
         rows = [
@@ -47,7 +146,7 @@ class AnalystTests(unittest.TestCase):
             row_count=len(rows), truncated=True,
         )
 
-        analysis = analyze("Как распределены значения?", result)
+        analysis = self.analyze_result(result)
 
         self.assertEqual(analysis.chart_type, "bar")
         trace = from_json(analysis.plotly_json).data[0]
@@ -73,7 +172,7 @@ class AnalystTests(unittest.TestCase):
             with self.subTest(columns=columns, rows=rows):
                 result = QueryResult(columns=columns, rows=rows, row_count=len(rows))
 
-                analysis = analyze("Что вернул запрос?", result)
+                analysis = self.analyze_result(result)
 
                 self.assertEqual(analysis.chart_type, "table")
                 self.assertIsNone(analysis.plotly_json)
@@ -81,7 +180,7 @@ class AnalystTests(unittest.TestCase):
     def test_empty_result(self) -> None:
         result = QueryResult(columns=["total"], rows=[], row_count=0)
 
-        analysis = analyze("Каков итог?", result)
+        analysis = self.analyze_result(result)
 
         self.assertEqual(analysis.summary, "Запрос не вернул строк.")
         self.assertEqual(analysis.chart_type, "none")
@@ -93,7 +192,7 @@ class AnalystTests(unittest.TestCase):
             with self.subTest(value=value):
                 result = QueryResult(columns=["total"], rows=[[value]], row_count=1)
 
-                analysis = analyze("Каков итог?", result)
+                analysis = self.analyze_result(result)
 
                 self.assertEqual(analysis.summary, f"Запрос вернул числовое значение {value}.")
                 self.assertEqual(analysis.chart_type, "none")
@@ -111,7 +210,7 @@ class AnalystTests(unittest.TestCase):
             with self.subTest(columns=columns, rows=rows):
                 result = QueryResult(columns=columns, rows=rows, row_count=len(rows))
 
-                analysis = analyze("Что вернул запрос?", result)
+                analysis = self.analyze_result(result)
 
                 self.assertEqual(analysis.chart_type, "table")
                 self.assertIn(f"Возвращено строк — {len(rows)}.", analysis.summary)
@@ -123,11 +222,9 @@ class AnalystTests(unittest.TestCase):
                 result = QueryResult(
                     columns=["value"], rows=rows, row_count=len(rows), truncated=True
                 )
-                original = result.model_copy(deep=True)
 
-                analysis = analyze("Что вернул запрос?", result)
+                analysis = self.analyze_result(result)
 
                 self.assertEqual(
                     analysis.warnings, ["Результат усечён из-за ограничения числа строк."]
                 )
-                self.assertEqual(result, original)
