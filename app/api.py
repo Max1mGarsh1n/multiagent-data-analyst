@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import URL
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.agents.analyst import analyze
 from app.agents.sql_agent import answer_question
 from app.config import Settings
 from app.connectors.postgres import CatalogError, read_schema
@@ -167,7 +168,7 @@ def chat(request: ChatRequest) -> ChatResponse:
         history = list(_SESSIONS[(request.session_id, request.source_id)])
 
     try:
-        response = answer_question(question, request.source_id, history=history)
+        response = answer_question(question, request.source_id, history=history, analyzer=analyze)
     except (ValueError, CatalogError) as error:
         raise HTTPException(status_code=400, detail=str(error)) from None
     except RagIndexError as error:

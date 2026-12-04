@@ -80,7 +80,7 @@ def retrieve_schema(question: str, source_id: str, top_k: int | None = None, *, 
         catalog = [table for table in catalog if table.kind == "table"]
     current_catalog = get_catalog(source_id, include_views=include_views, include_profiles=include_profiles)
     metadata = [table.model_copy(update={"profile": None, "columns": [column.model_copy(update={"profile": None, "sample_values": []}) for column in table.columns]}) for table in current_catalog]
-    if [table.model_dump() for table in catalog] != [table.model_dump() for table in metadata]:
+    if [table.model_dump() for table in sorted(catalog, key=lambda t: (t.schema_name, t.name))] != [table.model_dump() for table in sorted(metadata, key=lambda t: (t.schema_name, t.name))]:
         raise IndexError("Схема источника изменилась: выполни индексацию заново.")
     by_name = {(t.schema_name, t.name): t for t in catalog}
     adjacency = {key: set() for key in by_name}
