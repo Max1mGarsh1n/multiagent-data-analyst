@@ -3,10 +3,13 @@
 import json
 import os
 import unittest
+from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
+from plotly.io import from_json
 
+from app.agents.analyst import analyze
 from app.agents.sql_agent import answer_question
 from app.api import ChatRequest, app, chat
 from app.connectors import sql_guard
@@ -106,6 +109,33 @@ class TestSqlRunner(unittest.TestCase):
         self.assertTrue(query_result.truncated)
         self.assertEqual(query_result.row_count, 1)
         self.assertEqual(query_result.rows, [[":category", "123", "50%"]])
+
+    def test_analyzer_charts_decimal_years_serialized_by_sql_runner(self) -> None:
+        driver_result = MagicMock()
+        driver_result.keys.return_value = ["year", "sales"]
+        driver_result.fetchmany.return_value = [(Decimal("2024"), 15), (Decimal("2023"), 10)]
+        connection = MagicMock()
+        connection.__enter__.return_value = connection
+        connection.execution_options.return_value = connection
+        connection.exec_driver_sql.return_value = driver_result
+
+        with patch("app.connectors.sql_runner.create_engine") as create_engine:
+            create_engine.return_value.connect.return_value = connection
+            result = execute_readonly_sql(
+                "SELECT CAST(2024 AS numeric) AS year, 15 AS sales "
+                "UNION ALL SELECT CAST(2023 AS numeric), 10",
+                "postgresql+psycopg://localhost/demo",
+                max_rows=2,
+            )
+
+        self.assertEqual(result.dtypes, ["float", "int"])
+        analysis = analyze("Покажи динамику продаж по годам", result)
+        self.assertEqual(analysis.chart_type, "line")
+        figure = from_json(analysis.plotly_json)
+        self.assertEqual(list(figure.data[0].x), [2023, 2024])
+        self.assertTrue(all(type(year) is int for year in figure.data[0].x))
+        self.assertEqual(list(figure.data[0].y), [10, 15])
+        self.assertIn("15 («2024»)", analysis.insights[0])
 
 
 # ????????? ?????????????? SQL-?????? ? ??????? ????????????.

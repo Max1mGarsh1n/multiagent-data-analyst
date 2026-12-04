@@ -84,6 +84,8 @@ class AnalystTests(unittest.TestCase):
         for column, question, expected in (
             ("year", "Сравни продажи за 2023 и 2024 годы", "line"),
             ("год", "Построй столбчатую диаграмму продаж за 2023 и 2024 годы", "bar"),
+            ("year", "Построй диаграмму столбцами по годам", "bar"),
+            ("year", "Покажи график в виде столбцов", "bar"),
             ("year", "Построй линейный график продаж", "line"),
         ):
             with self.subTest(column=column, question=question):
@@ -99,6 +101,19 @@ class AnalystTests(unittest.TestCase):
                 self.assertEqual(list(figure.data[0].y), [10, 15])
                 self.assertEqual(list(figure.layout.xaxis.tickvals), [2023, 2024])
                 self.assertIn("15 («2024»)", analysis.insights[0])
+
+    def test_year_axis_rejects_fractional_nonfinite_and_out_of_range_floats(self) -> None:
+        invalid = (2024.5, float("nan"), float("inf"), float("-inf"), 999.0, 10000.0)
+        rows = [[9999.0, 20], [1000.0, 10]] + [[value, 50] for value in invalid]
+        result = QueryResult(columns=["year", "sales"], rows=rows, row_count=len(rows))
+
+        analysis = self.analyze_result(result)
+
+        self.assertEqual(analysis.chart_type, "line")
+        trace = from_json(analysis.plotly_json).data[0]
+        self.assertEqual(list(trace.x), [1000, 9999])
+        self.assertEqual(list(trace.y), [10, 20])
+        self.assertIn("NULL или некорректных значений — 6", analysis.warnings[0])
 
     def test_text_months_are_categories_only(self) -> None:
         result = QueryResult(

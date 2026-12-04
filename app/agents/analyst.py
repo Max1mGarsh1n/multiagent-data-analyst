@@ -20,7 +20,11 @@ _DATETIME_WORDS = {"datetime", "timestamp", "timestamptz"}
 _TIME_WORDS = {"time", "время"}
 _ISO_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _ISO_TIME = re.compile(r"[0-9]{2}:[0-9]{2}")
-_BAR_REQUEST = re.compile(r"\bстолбчат\w*\s+(?:диаграмм\w*|график\w*)\b", re.IGNORECASE)
+_BAR_REQUEST = re.compile(
+    r"\b(?:столбчат\w*\s+(?:диаграмм\w*|график\w*)|"
+    r"(?:диаграмм\w*|график\w*)\s+(?:столбцами|в\s+виде\s+столбцов))\b",
+    re.IGNORECASE,
+)
 _LINE_REQUEST = re.compile(r"\bлинейн\w*\s+(?:диаграмм\w*|график\w*)\b", re.IGNORECASE)
 _TIME_REQUEST = re.compile(
     r"\b(?:динамик\w*|тренд\w*|тенденц\w*|временн\w*\s+ряд\w*|во\s+времени)\b", re.IGNORECASE
@@ -153,6 +157,8 @@ def _maximum_insight(
 
 def _parse_axis_value(value: object, kind: TemporalKind) -> TemporalValue | None:
     if kind == "year":
+        if isinstance(value, float) and value.is_integer():
+            value = int(value)
         if isinstance(value, int) and 1000 <= value <= 9999:
             return datetime(value, 1, 1), value, "year"
         return None
