@@ -144,6 +144,7 @@ def render_catalog(client: BackendClient, session: dict) -> None:
 
 # Запускает основной сценарий этого модуля.
 def main() -> None:
+    st.set_option("client.toolbarMode", "viewer")
     st.set_page_config(page_title="Анализ данных", page_icon="💬", layout="wide")
     st.title("Анализ данных")
     with st.sidebar:
