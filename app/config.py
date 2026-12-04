@@ -1,3 +1,5 @@
+# Читает и проверяет настройки приложения из окружения и файлов конфигурации.
+
 import os
 import math
 from pathlib import Path
@@ -10,7 +12,9 @@ _DEFAULTS = dotenv_values(_PROJECT_ROOT / ".env.example")
 load_dotenv(_PROJECT_ROOT / ".env", override=False)
 
 
+# Предоставляет проверенный доступ к настройкам приложения.
 class Settings:
+    # Возвращает текстовую настройку с учётом значений по умолчанию.
     @staticmethod
     def text(name: str, *, allow_empty: bool = False) -> str:
         value = os.environ.get(name)
@@ -20,6 +24,7 @@ class Settings:
             raise ValueError(f"Отсутствует настройка {name} в .env.example.")
         return value
 
+    # Читает целочисленную настройку и проверяет её нижнюю границу.
     @staticmethod
     def integer(name: str, *, minimum: int = 1) -> int:
         try:
@@ -30,6 +35,7 @@ class Settings:
             raise ValueError(f"Настройка {name} должна быть не меньше {minimum}.")
         return value
 
+    # Читает положительную числовую настройку.
     @staticmethod
     def decimal(name: str) -> float:
         try:

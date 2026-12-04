@@ -1,3 +1,5 @@
+# Описывает таблицы, колонки, связи, профили и контекст схемы для SQL-агента.
+
 import json
 from typing import Literal
 
@@ -5,23 +7,28 @@ from pydantic import BaseModel, Field, model_validator
 from app.config import Settings
 
 
+# Экранирует имя объекта PostgreSQL двойными кавычками.
 def quote_identifier(value: str) -> str:
     return '"' + value.replace('"', '""') + '"'
 
 
+# Соединяет экранированные имена схемы и объекта.
 def qualified_name(schema: str, name: str) -> str:
     return f"{quote_identifier(schema)}.{quote_identifier(name)}"
 
 
+# Преобразует многострочное описание в одну строку.
 def comment(value: str) -> str:
     return " ".join(value.splitlines())
 
 
+# Хранит значение и его частоту в выборке.
 class ValueCount(BaseModel):
     value: str
     count: int
 
 
+# Хранит выборочную статистику колонки.
 class ColumnProfile(BaseModel):
     sample_rows: int
     null_count: int
@@ -32,6 +39,7 @@ class ColumnProfile(BaseModel):
     maximum: str | None = None
 
 
+# Хранит состояние и размер выборки профилирования таблицы.
 class TableProfile(BaseModel):
     status: Literal["sampled", "empty", "skipped", "error"]
     row_limit: int = Field(default_factory=lambda: Settings.integer("PROFILE_ROW_LIMIT"))
@@ -39,6 +47,7 @@ class TableProfile(BaseModel):
     message: str = ""
 
 
+# Описывает колонку, её тип, ключ и необязательный профиль.
 class ColumnDoc(BaseModel):
     name: str
     type: str
@@ -49,6 +58,7 @@ class ColumnDoc(BaseModel):
     sample_values: list[str] = Field(default_factory=list)
 
 
+# Описывает внешний ключ и соответствующие колонки.
 class ForeignKeyDoc(BaseModel):
     name: str
     columns: list[str] = Field(min_length=1)
@@ -57,6 +67,7 @@ class ForeignKeyDoc(BaseModel):
     referred_columns: list[str] = Field(min_length=1)
     definition: str
 
+    # Проверяет соответствие числа колонок внешнего ключа.
     @model_validator(mode="after")
     def validate_column_pairs(self) -> "ForeignKeyDoc":
         if len(self.columns) != len(self.referred_columns):
@@ -64,12 +75,14 @@ class ForeignKeyDoc(BaseModel):
         return self
 
 
+# Описывает ограничение уникальности таблицы.
 class UniqueConstraintDoc(BaseModel):
     name: str
     columns: list[str] = Field(min_length=1)
     definition: str
 
 
+# Объединяет описание таблицы, колонок и ограничений.
 class TableDoc(BaseModel):
     schema_name: str
     name: str
@@ -82,6 +95,7 @@ class TableDoc(BaseModel):
     profile: TableProfile | None = None
 
 
+# Передаёт выбранные таблицы и пути соединения SQL-агенту.
 class SchemaContext(BaseModel):
     source_id: str
     retrieval_mode: Literal["full_schema", "semantic"] = "full_schema"
@@ -89,6 +103,7 @@ class SchemaContext(BaseModel):
     tables: list[TableDoc] = Field(default_factory=list)
     join_paths: list[str] = Field(default_factory=list)
 
+    # Преобразует контекст схемы в текст для языковой модели.
     def to_prompt(self) -> str:
         """Describe the complete catalog as SQL-like text for the SQL agent."""
         lines = ["-- Полный каталог схемы (v0). Отбор по вопросу и top_k пока не применяется." if self.retrieval_mode == "full_schema" else "-- Таблицы выбраны по смыслу вопроса; дополнительные таблицы могут быть добавлены для JOIN."]

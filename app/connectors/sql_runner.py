@@ -1,3 +1,5 @@
+# Выполняет проверенный SQL с ограничениями и подготавливает результат.
+
 from datetime import date, datetime, time
 from decimal import Decimal
 from time import perf_counter
@@ -12,10 +14,12 @@ from app.config import Settings
 from app.contracts.chat import QueryResult
 
 
+# Сообщает об ошибке выполнения SQL.
 class SQLExecutionError(RuntimeError):
     """Raised when a validated read-only SQL query fails during execution."""
 
 
+# Преобразует значение ячейки в формат ответа.
 def _serialize_cell(value: Any) -> Any:
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
@@ -34,6 +38,7 @@ def _serialize_cell(value: Any) -> Any:
     return str(value)
 
 
+# Определяет тип колонки по значениям результата.
 def _infer_dtype(rows: list[list[Any]], col_index: int) -> str:
     for row in rows:
         value = row[col_index]
@@ -42,6 +47,7 @@ def _infer_dtype(rows: list[list[Any]], col_index: int) -> str:
     return "null"
 
 
+# Проверяет и выполняет SQL с ограничениями чтения и размера результата.
 def execute_readonly_sql(
     sql: str,
     database_url: str | URL,

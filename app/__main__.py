@@ -1,3 +1,5 @@
+# Запускает команды индексации, поиска по схеме и работы SQL-агента из консоли.
+
 import argparse
 import sys
 
@@ -6,6 +8,7 @@ from app.rag.indexer import IndexError
 from app.rag.retriever import resolve_top_k, retrieve_schema
 
 
+# Запускает основной сценарий этого модуля.
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Каталог схемы PostgreSQL и SQL-агент",

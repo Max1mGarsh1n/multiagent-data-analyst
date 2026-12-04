@@ -1,3 +1,5 @@
+# Содержит тестовый клиент и HTTP-клиент для интерфейса.
+
 import json
 import math
 import plotly.graph_objects as go
@@ -18,27 +20,33 @@ from app.rag.retriever import get_catalog
 from ui.backend import BackendError
 
 
+# Возвращает подготовленные ответы для проверки интерфейса.
 class TestBackend:
     """Explicit UI fixtures. Catalog metadata comes from the configured database."""
 
+    # Выбирает тестовый сценарий ответа.
     def __init__(self, scenario: str = "Таблица") -> None:
         self.scenario = scenario
 
+    # Возвращает доступные источники данных.
     def list_sources(self) -> list[SourceInfo]:
         return [SourceInfo(id="demo", title="PostgreSQL · demo")]
 
+    # Читает реальный каталог для выбранного тестового источника.
     def get_catalog(self, source_id: str) -> list[TableDoc]:
         try:
             return get_catalog(source_id)
         except (CatalogError, ValueError) as error:
             raise BackendError(str(error)) from None
 
+    # Проверяет доступность каталога тестового источника.
     def check_source(self, source_id: str) -> None:
         try:
             get_catalog(source_id, include_profiles=False)
         except (CatalogError, ValueError) as error:
             raise BackendError(str(error)) from None
 
+    # Возвращает заранее подготовленный тестовый ответ.
     def chat(self, question: str, source_id: str, session_id: str) -> ChatResponse:
         if source_id != "demo":
             raise BackendError("Неизвестный источник.")
@@ -74,7 +82,9 @@ class TestBackend:
         )
 
 
+# Обращается к серверной части по HTTP.
 class HttpBackend:
+    # Проверяет адрес API и таймаут HTTP-клиента.
     def __init__(self, base_url: str, timeout: float | None = None) -> None:
         timeout = timeout if timeout is not None else Settings.decimal("API_TIMEOUT_SECONDS")
         try:
@@ -89,6 +99,7 @@ class HttpBackend:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
 
+    # Отправляет HTTP-запрос и обрабатывает ошибки ответа.
     def _request(self, path: str, payload: dict[str, Any] | None = None, *, method: str | None = None) -> Any:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
         request = Request(self.base_url + path, data=body, headers={"Accept": "application/json", "Content-Type": "application/json"}, method=method)
@@ -106,6 +117,7 @@ class HttpBackend:
         except (URLError, OSError, ValueError, HTTPException):
             raise BackendError("API недоступен или вернул некорректный JSON. Проверь адрес и состояние сервиса.") from None
 
+    # Возвращает доступные источники данных.
     def list_sources(self) -> list[SourceInfo]:
         try:
             sources = TypeAdapter(list[SourceInfo]).validate_python(self._request("/sources"))
@@ -115,39 +127,46 @@ class HttpBackend:
         except ValidationError:
             raise BackendError("Формат списка источников API не соответствует контракту.") from None
 
+    # Отправляет параметры нового подключения в API.
     def add_source(self, values: dict[str, Any]) -> SourceInfo:
         try:
             return SourceInfo.model_validate(self._request("/sources", values))
         except ValidationError:
             raise BackendError("Формат нового источника API не соответствует контракту.") from None
 
+    # Получает параметры выбранного подключения из API.
     def source_details(self, source_id: str) -> dict[str, Any]:
         result = self._request(f"/sources/{quote(source_id, safe='')}")
         if not isinstance(result, dict):
             raise BackendError("API вернул некорректные настройки источника.")
         return result
 
+    # Передаёт изменённые параметры подключения в API.
     def update_source(self, source_id: str, values: dict[str, Any]) -> SourceInfo:
         try:
             return SourceInfo.model_validate(self._request(f"/sources/{quote(source_id, safe='')}", values, method="PUT"))
         except ValidationError:
             raise BackendError("API вернул некорректный результат обновления источника.") from None
 
+    # Запрашивает удаление подключения через API.
     def delete_source(self, source_id: str) -> None:
         self._request(f"/sources/{quote(source_id, safe='')}", method="DELETE")
 
+    # Запускает индексацию источника через API.
     def index_source(self, source_id: str) -> int:
         result = self._request(f"/sources/{quote(source_id, safe='')}/index", {})
         if not isinstance(result, dict) or type(result.get("count")) is not int:
             raise BackendError("API вернул некорректный результат индексации.")
         return result["count"]
 
+    # Получает и проверяет каталог источника из API.
     def get_catalog(self, source_id: str) -> list[TableDoc]:
         try:
             return TypeAdapter(list[TableDoc]).validate_python(self._request(f"/sources/{quote(source_id, safe='')}/catalog"))
         except ValidationError:
             raise BackendError("Формат каталога API не соответствует контракту.") from None
 
+    # Отправляет вопрос в API и проверяет структуру ответа.
     def chat(self, question: str, source_id: str, session_id: str) -> ChatResponse:
         payload = {"question": question, "source_id": source_id, "session_id": session_id}
         try:
