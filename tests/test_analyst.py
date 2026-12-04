@@ -47,7 +47,20 @@ class AnalystTests(unittest.TestCase):
         self.assertEqual(figure.layout.xaxis.title.text, "flightDate")
         self.assertEqual(figure.layout.yaxis.title.text, "flight_count")
         self.assertIn("flight_count", figure.layout.title.text)
+        self.assertEqual(analysis.insights, ["Среди показанных точек максимум «flight_count» — 4 («2024-10-01»)."])
         self.assertEqual(analysis.warnings, [])
+
+    def test_line_accepts_daily_buckets_returned_as_midnight_timestamps(self) -> None:
+        result = QueryResult(
+            columns=["flight_day", "flight_count"],
+            rows=[["2024-05-05T00:00:00+00:00", 4], ["2024-05-04T00:00:00+00:00", 2]],
+            row_count=2,
+        )
+
+        analysis = self.analyze_result(result)
+
+        self.assertEqual(analysis.chart_type, "line")
+        self.assertEqual(list(from_json(analysis.plotly_json).data[0].y), [2, 4])
 
     def test_line_sorts_timestamps_by_instant_and_clock_values_by_time(self) -> None:
         cases = (
@@ -155,6 +168,70 @@ class AnalystTests(unittest.TestCase):
         self.assertEqual(len(analysis.warnings), 2)
         self.assertIn("усечён", analysis.warnings[0])
         self.assertIn("NULL или некорректных значений — 6", analysis.warnings[1])
+
+    def test_bar_insight_reports_the_maximum_in_the_displayed_data(self) -> None:
+        result = QueryResult(
+            columns=["status", "flight_count"],
+            rows=[["Выполнен", 12], ["Отменён", 0], ["Задержан", 12]],
+            row_count=3,
+            truncated=True,
+        )
+
+        analysis = self.analyze_result(result)
+        self.assertEqual(
+            analysis.insights, ["Среди показанных категорий максимум «flight_count» — 12 — совпадает у 2 категорий."]
+        )
+        self.assertIn("усечён", analysis.warnings[0])
+
+        unique_maximum = self.analyze_result(result.model_copy(update={"rows": result.rows[:2], "row_count": 2}))
+        self.assertEqual(
+            unique_maximum.insights, ["Среди показанных категорий максимум «flight_count» — 12 («Выполнен»)."]
+        )
+
+    def test_misleading_dtype_does_not_override_text_categories(self) -> None:
+        for labels in (["001", "002"], ["2024-05-05", "Прочие"]):
+            with self.subTest(labels=labels):
+                result = QueryResult(
+                    columns=["category", "value"],
+                    rows=[[labels[0], 2], [labels[1], 3]],
+                    dtypes=["date", "int"],
+                    row_count=2,
+                )
+
+                analysis = self.analyze_result(result)
+
+                self.assertEqual(analysis.chart_type, "bar")
+                self.assertEqual(list(from_json(analysis.plotly_json).data[0].x), labels)
+                self.assertEqual(analysis.warnings, [])
+
+    def test_table_explains_why_a_chart_cannot_be_built(self) -> None:
+        cases = (
+            (["city", "postal_code"], [["A", 75001], ["B", 69001]], "код или идентификатор"),
+            (["date", "zoneCode"], [["2024-05-05", 4]], "код или идентификатор"),
+            (["date", "value"], [["09:00:00", 2], ["10:00:00", 3]], "не соответствуют названию"),
+            (["category", "value"], [["A", 2], ["A", 3]], "повторяющихся категорий"),
+            (["date", "value"], [["2024-05-05", 2], ["2024-05-05", 3]], "повторяющихся временных отметок"),
+            (["first", "second"], [["A", 2], [3, "B"]], "неоднозначны"),
+            (["category", "value"], [["A", None]], "Нет строк"),
+        )
+        for columns, rows, reason in cases:
+            with self.subTest(columns=columns, rows=rows):
+                result = QueryResult(columns=columns, rows=rows, row_count=len(rows))
+
+                analysis = self.analyze_result(result)
+
+                self.assertEqual(analysis.chart_type, "table")
+                self.assertIn(reason, analysis.summary)
+
+    def test_non_finite_scalar_uses_table(self) -> None:
+        for value in (float("nan"), float("inf"), float("-inf"), Decimal("sNaN")):
+            with self.subTest(value=value):
+                result = QueryResult(columns=["total"], rows=[[value]], row_count=1)
+
+                analysis = self.analyze_result(result)
+
+                self.assertEqual(analysis.chart_type, "table")
+                self.assertIn("конечного числового значения", analysis.summary)
 
     def test_two_columns_use_table_when_bar_roles_or_categories_are_unclear(self) -> None:
         cases = (

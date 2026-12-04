@@ -2,6 +2,7 @@ import re
 from datetime import date, datetime, time, timezone
 from decimal import Decimal
 from math import isfinite
+from typing import Literal, TypeGuard
 
 import plotly.graph_objects as go
 
@@ -9,11 +10,13 @@ from app.contracts.analysis import AnalysisResult
 from app.contracts.chat import QueryResult
 
 
-_NUMERIC_DTYPES = {"int", "float", "decimal", "integer", "numeric"}
+TemporalKind = Literal["date", "datetime", "time"]
+TemporalValue = tuple[datetime, str, TemporalKind]
+
 _TEMPORAL_DTYPES = {"date", "datetime", "time", "timestamp"}
-_TEMPORAL_NAME_WORDS = _TEMPORAL_DTYPES | {
-    "day", "timestamptz", "дата", "день", "время",
-}
+_DATE_WORDS = {"date", "day", "дата", "день"}
+_DATETIME_WORDS = {"datetime", "timestamp", "timestamptz"}
+_TIME_WORDS = {"time", "время"}
 _ISO_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _ISO_TIME = re.compile(r"[0-9]{2}:[0-9]{2}")
 
@@ -24,35 +27,44 @@ def _name_words(name: str) -> set[str]:
 
 
 def _is_identifier(name: str) -> bool:
-    return bool(_name_words(name) & {"id", "uuid", "identifier", "ид", "идентификатор"})
+    return bool(_name_words(name) & {"id", "uuid", "identifier", "code", "ид", "идентификатор", "код"})
 
 
-def _is_temporal_name(name: str) -> bool:
-    return bool(_name_words(name) & _TEMPORAL_NAME_WORDS) and not _is_identifier(name)
-
-
-def _category_label(value: object, dtype: str) -> str | None:
-    if not isinstance(value, str) or not value.strip() or dtype in _TEMPORAL_DTYPES:
+def _temporal_kind(name: str) -> TemporalKind | None:
+    if _is_identifier(name):
         return None
-    label = value.strip()
-    if dtype in _NUMERIC_DTYPES and re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?", label):
-        return None
-    return label
-
-
-def _plot_number(value: object) -> int | float | None:
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, Decimal) and value.is_finite():
-        value = float(value)
-    if isinstance(value, float) and isfinite(value):
-        return value
+    words = _name_words(name)
+    if words & _DATETIME_WORDS or (words & _DATE_WORDS and words & _TIME_WORDS):
+        return "datetime"
+    if words & _DATE_WORDS:
+        return "date"
+    if words & _TIME_WORDS:
+        return "time"
     return None
 
 
-def _parse_temporal(value: object) -> tuple[datetime, str, bool] | None:
+def _category_label(value: object) -> str | None:
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def _is_finite_number(value: object) -> TypeGuard[int | float | Decimal]:
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, Decimal):
+        return value.is_finite()
+    return isinstance(value, int) or (isinstance(value, float) and isfinite(value))
+
+
+def _plot_number(value: object) -> int | float | None:
+    if not _is_finite_number(value):
+        return None
+    if isinstance(value, Decimal):
+        number = float(value)
+        return number if isfinite(number) else None
+    return value
+
+
+def _parse_temporal(value: object) -> TemporalValue | None:
     try:
         if isinstance(value, str):
             value = value.strip()
@@ -65,16 +77,17 @@ def _parse_temporal(value: object) -> tuple[datetime, str, bool] | None:
             elif _ISO_TIME.match(value):
                 value = time.fromisoformat(value.replace("Z", "+00:00"))
 
-        clock_only = isinstance(value, time)
-        if clock_only:
+        kind: TemporalKind = "datetime"
+        if isinstance(value, time):
             # Plotly needs a date component for a continuous time-of-day axis.
+            kind = "time"
             value = datetime.combine(date(2000, 1, 2), value)
         if isinstance(value, datetime):
             if value.utcoffset() is not None:
                 value = value.astimezone(timezone.utc)
-            return value, value.isoformat(), clock_only
+            return value, value.isoformat(), kind
         if isinstance(value, date):
-            return datetime.combine(value, time.min), value.isoformat(), False
+            return datetime.combine(value, time.min), value.isoformat(), "date"
     except (ValueError, OverflowError):
         return None
     return None
@@ -86,22 +99,50 @@ def _warn_excluded_rows(result: QueryResult, point_count: int, warnings: list[st
         warnings.append(f"Из графика исключено строк из-за NULL или некорректных значений — {excluded}.")
 
 
+def _table_result(result: QueryResult, warnings: list[str], reason: str) -> AnalysisResult:
+    return AnalysisResult(
+        summary=f"Результат представлен в таблице. Возвращено строк — {len(result.rows)}. {reason}",
+        chart_type="table",
+        warnings=warnings,
+    )
+
+
+def _maximum_insight(
+    labels: tuple[str, ...], values: tuple[int | float, ...], metric_name: str, scope: str
+) -> str:
+    maximum = max(values)
+    winners = [label for label, value in zip(labels, values, strict=True) if value == maximum]
+    prefix = f"Среди показанных {scope} максимум «{metric_name}» — {maximum}"
+    if len(winners) == 1:
+        return f"{prefix} («{winners[0]}»)."
+    return f"{prefix} — совпадает у {len(winners)} {scope}."
+
+
 def _line_chart(
     result: QueryResult,
     time_index: int,
-    temporal_values: list[tuple[datetime, str, bool] | None],
+    expected_kind: TemporalKind,
     warnings: list[str],
-) -> AnalysisResult | None:
+) -> AnalysisResult:
     metric_index = 1 - time_index
-    if _is_identifier(result.columns[metric_index]):
-        return None
+    metric_name = result.columns[metric_index]
+    if _is_identifier(metric_name):
+        return _table_result(result, warnings, f"Колонка «{metric_name}» содержит код или идентификатор.")
 
+    time_name = result.columns[time_index]
+    temporal_values = [_parse_temporal(row[time_index]) for row in result.rows]
     parsed_values = [value for value in temporal_values if value is not None]
-    axis_kinds = {(clock_only, instant.tzinfo is not None) for instant, _, clock_only in parsed_values}
-    if len(axis_kinds) != 1:
-        return None
+    actual_kinds = {kind for _, _, kind in parsed_values}
+    # PostgreSQL date_trunc('day', ...) returns timestamps at midnight.
+    day_buckets = expected_kind == "date" and actual_kinds == {"datetime"} and all(
+        instant.time() == time.min for instant, _, _ in parsed_values
+    )
+    if actual_kinds and actual_kinds != {expected_kind} and not day_buckets:
+        return _table_result(result, warnings, f"Временные значения не соответствуют названию колонки «{time_name}».")
+    if len({instant.tzinfo is not None for instant, _, _ in parsed_values}) > 1:
+        return _table_result(result, warnings, "Временные значения смешивают записи со смещением и без него.")
     if len({instant for instant, _, _ in parsed_values}) != len(parsed_values):
-        return None
+        return _table_result(result, warnings, "Для повторяющихся временных отметок нужна агрегация.")
 
     points = []
     for temporal, row in zip(temporal_values, result.rows):
@@ -110,13 +151,10 @@ def _line_chart(
             instant, label, _ = temporal
             points.append((instant, label, number))
     if not points:
-        return None
+        return _table_result(result, warnings, "Нет строк с корректной временной отметкой и числовым показателем.")
 
     points.sort(key=lambda point: point[0])
     _, x, y = zip(*points)
-    time_name = result.columns[time_index]
-    metric_name = result.columns[metric_index]
-    clock_only, _ = axis_kinds.pop()
     fig = go.Figure(go.Scatter(x=x, y=y, mode="lines+markers"))
     fig.update_layout(
         title=f"{metric_name} по времени «{time_name}»",
@@ -124,44 +162,51 @@ def _line_chart(
         xaxis_type="date",
         yaxis_title=metric_name,
     )
-    if clock_only:
+    if expected_kind == "time":
         fig.update_xaxes(tickformat="%H:%M:%S", hoverformat="%H:%M:%S.%f")
+    insight_labels = x
+    if expected_kind == "time":
+        insight_labels = tuple(instant.timetz().isoformat() for instant, _, _ in points)
     _warn_excluded_rows(result, len(points), warnings)
     return AnalysisResult(
         summary=f"На временном графике показано точек — {len(points)}.",
+        insights=[_maximum_insight(insight_labels, y, metric_name, "точек")],
         chart_type="line",
         plotly_json=fig.to_json(),
         warnings=warnings,
     )
 
 
-def _bar_chart(result: QueryResult, warnings: list[str]) -> AnalysisResult | None:
-
+def _bar_chart(result: QueryResult, warnings: list[str]) -> AnalysisResult:
     candidates = []
     for category_index, metric_index in ((0, 1), (1, 0)):
-        if _is_identifier(result.columns[metric_index]) or _is_temporal_name(result.columns[category_index]):
-            continue
         dtype = ""
         if category_index < len(result.dtypes):
             dtype = result.dtypes[category_index].strip().casefold()
-        labels = [_category_label(row[category_index], dtype) for row in result.rows]
+        labels = [_category_label(row[category_index]) for row in result.rows]
+        categories = [label for label in labels if label is not None]
+        if dtype in _TEMPORAL_DTYPES and categories and all(_parse_temporal(label) for label in categories):
+            continue
         points = []
         for label, row in zip(labels, result.rows):
             number = _plot_number(row[metric_index])
             if label is not None and number is not None:
                 points.append((label, number))
         if points:
-            categories = [label for label in labels if label is not None]
             candidates.append((category_index, points, categories))
 
-    if len(candidates) != 1:
-        return None
+    if not candidates:
+        return _table_result(result, warnings, "Нет строк с текстовой категорией и конечным числовым значением.")
+    if len(candidates) > 1:
+        return _table_result(result, warnings, "Роли категории и числового показателя неоднозначны.")
     category_index, points, categories = candidates[0]
+    metric_name = result.columns[1 - category_index]
+    if _is_identifier(metric_name):
+        return _table_result(result, warnings, f"Колонка «{metric_name}» содержит код или идентификатор.")
     if len(categories) != len(set(categories)):
-        return None
+        return _table_result(result, warnings, "Для повторяющихся категорий нужна агрегация.")
 
     category_name = result.columns[category_index]
-    metric_name = result.columns[1 - category_index]
     x, y = zip(*points)
     fig = go.Figure(go.Bar(x=x, y=y))
     fig.update_layout(
@@ -173,27 +218,27 @@ def _bar_chart(result: QueryResult, warnings: list[str]) -> AnalysisResult | Non
     _warn_excluded_rows(result, len(points), warnings)
     return AnalysisResult(
         summary=f"На графике показано категорий — {len(points)}.",
+        insights=[_maximum_insight(x, y, metric_name, "категорий")],
         chart_type="bar",
         plotly_json=fig.to_json(),
         warnings=warnings,
     )
 
 
-def _analyze_two_columns(result: QueryResult, warnings: list[str]) -> AnalysisResult | None:
+def _analyze_two_columns(result: QueryResult, warnings: list[str]) -> AnalysisResult:
     if len({name.strip().casefold() for name in result.columns}) != 2:
-        return None
+        return _table_result(result, warnings, "У колонок совпадают имена.")
     temporal_columns = []
     for index, name in enumerate(result.columns):
-        if _is_temporal_name(name):
-            values = [_parse_temporal(row[index]) for row in result.rows]
-            if any(value is not None for value in values):
-                temporal_columns.append((index, values))
+        kind = _temporal_kind(name)
+        if kind is not None:
+            temporal_columns.append((index, kind))
 
     if len(temporal_columns) == 1:
-        index, values = temporal_columns[0]
-        return _line_chart(result, index, values, warnings)
+        index, kind = temporal_columns[0]
+        return _line_chart(result, index, kind, warnings)
     if temporal_columns:
-        return None
+        return _table_result(result, warnings, "Названия обеих колонок указывают на временную ось.")
     return _bar_chart(result, warnings)
 
 
@@ -207,19 +252,14 @@ def analyze(question: str, result: QueryResult) -> AnalysisResult:
 
     if len(result.rows) == 1 and len(result.columns) == 1:
         value = result.rows[0][0]
-        if isinstance(value, (int, float, Decimal)) and not isinstance(value, bool):
+        if _is_finite_number(value):
             return AnalysisResult(
                 summary=f"Запрос вернул числовое значение {value}.",
                 warnings=warnings,
             )
+        return _table_result(result, warnings, "Возвращённая ячейка не содержит конечного числового значения.")
 
     if len(result.columns) == 2:
-        chart = _analyze_two_columns(result, warnings)
-        if chart is not None:
-            return chart
+        return _analyze_two_columns(result, warnings)
 
-    return AnalysisResult(
-        summary=f"Результат представлен в таблице. Возвращено строк — {len(result.rows)}.",
-        chart_type="table",
-        warnings=warnings,
-    )
+    return _table_result(result, warnings, "Для графика нужна пара колонок с осью и числовым показателем.")
