@@ -148,7 +148,7 @@ def main() -> None:
     st.set_page_config(page_title="Анализ данных", page_icon="💬", layout="wide")
     st.title("Анализ данных")
     with st.sidebar:
-        mode = st.selectbox("Подключение", ["Тестовый режим", "HTTP API"], help="Тестовый режим показывает примеры ответов. HTTP API подключает интерфейс к серверу приложения.")
+        mode = st.selectbox("Подключение", ["HTTP API", "Тестовый режим"], help="Тестовый режим показывает примеры ответов. HTTP API подключает интерфейс к серверу приложения.")
         if mode == "HTTP API":
             endpoint = st.text_input("Адрес API", value=Settings.text("API_BASE_URL"), help="Адрес сервера приложения, а не базы данных. localhost означает этот компьютер.")
             try:
