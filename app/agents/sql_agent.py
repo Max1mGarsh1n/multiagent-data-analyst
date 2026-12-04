@@ -1,6 +1,7 @@
 # Организует поиск схемы, генерацию и выполнение SQL и подготовку ответа.
 
 import json
+import re
 from typing import Callable, Sequence
 
 from pydantic import BaseModel, Field
@@ -36,10 +37,34 @@ SQL_SYSTEM_PROMPT = """Ты — эксперт по PostgreSQL и Text-to-SQL.
 
 Жёсткие правила:
 1. Используй ТОЛЬКО таблицы, колонки, значения примеров и JOIN-пути из переданной схемы.
-2. Всегда указывай квалифицированные имена таблиц со схемой из переданного каталога.
+2. Всегда указывай квалифицированные имена таблиц и имена колонок в двойных кавычках точно в том же регистре, что и в схеме (например, "public"."Customers", "FullName" — без кавычек PostgreSQL переводит имена в нижний регистр).
 3. Разрешены только SELECT или WITH ... SELECT. Никаких INSERT/UPDATE/DELETE/DROP/ALTER/CREATE.
 4. Для строковых категориальных значений используй точные значения из примеров схемы.
-5. Если таблицы или колонки для ответа в схеме нет, верни {"can_answer": false, "sql": "", "reason": "объяснение на русском"}."""
+5. Если таблицы или колонки для ответа в схеме нет, верни {"can_answer": false, "sql": "", "reason": "объяснение на русском"}.
+6. Для вопросов о динамике, тренде или линейном графике возвращай РОВНО 2 колонки с GROUP BY и ORDER BY по времени:
+   - временной интервал с алиасом из допустимых имён оси: "date" или "day" для DATE_TRUNC('day', ...)::date, "month" для DATE_TRUNC('month', ...)::date (не используй TO_CHAR), "year" для EXTRACT(YEAR FROM ...)::int;
+   - агрегированный числовой показатель с понятным алиасом без слов id, uuid, code, код.
+7. Для вопросов о сравнении категорий или столбчатой диаграмме возвращай РОВНО 2 колонки с GROUP BY и ORDER BY:
+   - уникальную текстовую категорию (без повторяющихся значений);
+   - агрегированный числовой показатель с понятным алиасом без слов id, uuid, code, код.
+8. Прогнозирование и предсказание будущих значений не реализованы. На запрос о прогнозе не выдавай прошлые значения за прогноз: верни {"can_answer": false, "sql": "", "reason": "Функция прогнозирования не реализована: сервис работает только с фактическими данными из базы."}."""
+
+
+_FORECAST_REQUEST_RE = re.compile(
+    r"\b(?:прогноз\w*|спрогнозир\w*|предска\w*|forecast\w*|predict\w*)\b",
+    re.IGNORECASE,
+)
+_FACTUAL_DATA_RE = re.compile(
+    r"\b(?:истор\w*|фактич\w*|прошл\w*|динамик\w*|тренд\w*)\b",
+    re.IGNORECASE,
+)
+_FORECAST_REFUSAL = (
+    "Функция прогнозирования не реализована: сервис формирует SQL-запросы, описания и графики "
+    "только по фактическим данным из базы и не предсказывает будущие значения."
+)
+_FORECAST_WARNING = (
+    "Прогнозирование не реализовано: показаны только фактические данные из базы без расчёта прогноза."
+)
 
 
 ANSWER_SYSTEM_PROMPT = """Ты — аналитик данных. Отвечай на русском языке чётко, кратко и по делу.
@@ -104,6 +129,27 @@ def _summarize_temporarily(question: str, result: QueryResult, client: LocalLLMC
     return answer_text or _fallback_answer(result)
 
 
+# Формирует ответ о выполнении SQL при сбое автоматического анализа.
+def _analysis_failure_answer(result: QueryResult) -> str:
+    return (
+        f"{_fallback_answer(result)} "
+        "Выполнить автоматический анализ результата не удалось — ниже показаны SQL и полученные данные."
+    )
+
+
+# Помечает ответ при смешанном запросе, содержащем просьбу о прогнозе.
+def _apply_forecast_disclaimer(response: ChatResponse, question: str) -> ChatResponse:
+    if not _FORECAST_REQUEST_RE.search(question):
+        return response
+    summary = response.answer if _FORECAST_WARNING in response.answer else f"{_FORECAST_WARNING} {response.answer}"
+    analysis = response.analysis
+    if analysis is not None:
+        warnings = analysis.warnings if _FORECAST_WARNING in analysis.warnings else [*analysis.warnings, _FORECAST_WARNING]
+        updated_summary = summary if analysis.summary == response.answer else analysis.summary
+        analysis = analysis.model_copy(update={"summary": updated_summary, "warnings": warnings})
+    return response.model_copy(update={"answer": summary, "analysis": analysis})
+
+
 # Вызывает поиск схемы, генерацию и выполнение SQL и подготовку ответа.
 def answer_question(
     question: str,
@@ -119,12 +165,16 @@ def answer_question(
     effective_top_k = resolve_top_k(top_k)
     retries = max_retries if max_retries is not None else Settings.integer("SQL_MAX_RETRIES", minimum=0)
 
+    db_url = source_url(source_id)
+    schema_name = source_schema_name(source_id)
+
+    if _FORECAST_REQUEST_RE.search(question) and not _FACTUAL_DATA_RE.search(question):
+        return ChatResponse(answer=_FORECAST_REFUSAL)
+
     schema_ctx = retrieve_schema(question, source_id, top_k=effective_top_k)
     schema_prompt = schema_ctx.to_prompt()
 
     client = llm_client or LocalLLMClient()
-    db_url = source_url(source_id)
-    schema_name = source_schema_name(source_id)
 
     messages: list[dict[str, str]] = [
         {"role": "system", "content": SQL_SYSTEM_PROMPT},
@@ -170,7 +220,8 @@ def answer_question(
                 "role": "user",
                 "content": (
                     f"SQL не прошёл проверку или завершился ошибкой PostgreSQL:\n{last_error}\n"
-                    "Исправь SQL по схеме и верни новый JSON."
+                    "Исправь SQL по схеме и верни новый JSON. "
+                    "Обрати внимание на двойные кавычки для имён таблиц и колонок с заглавными буквами (например, \"public\".\"Customers\".\"FullName\")."
                 ),
             })
 
@@ -186,24 +237,33 @@ def answer_question(
     if analyzer is not None:
         try:
             analysis = analyzer(question, result)
-            return ChatResponse(
-                answer=analysis.summary,
-                sql=result.sql,
-                result=result,
-                analysis=analysis,
+            return _apply_forecast_disclaimer(
+                ChatResponse(
+                    answer=analysis.summary,
+                    sql=result.sql,
+                    result=result,
+                    analysis=analysis,
+                ),
+                question,
             )
         except Exception:
-            return ChatResponse(
-                answer=_fallback_answer(result),
-                sql=result.sql,
-                result=result,
-                analysis=None,
+            return _apply_forecast_disclaimer(
+                ChatResponse(
+                    answer=_analysis_failure_answer(result),
+                    sql=result.sql,
+                    result=result,
+                    analysis=None,
+                ),
+                question,
             )
 
     answer_text = _summarize_temporarily(question, result, client)
-    return ChatResponse(
-        answer=answer_text,
-        sql=result.sql,
-        result=result,
-        analysis=None,
+    return _apply_forecast_disclaimer(
+        ChatResponse(
+            answer=answer_text,
+            sql=result.sql,
+            result=result,
+            analysis=None,
+        ),
+        question,
     )
